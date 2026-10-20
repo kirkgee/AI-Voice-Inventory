@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useState, useMemo } from 'react';
-import { Part, update as updatePart } from '@/lib/dal/parts';
+import { Part, LotRecord } from '@/lib/dal/parts';
 import { Location, create as createLocation, update as updateLocation } from '@/lib/dal/locations';
 import { PurchaseOrder } from '@/lib/dal/purchaseOrders';
 import { useFirestoreCollection } from '@/hooks/useFirestoreCollection';
@@ -14,7 +14,11 @@ import {
   formatLocationQRString,
   formatPartBarcodeString,
   formatPartQRString,
-  BinReference,
+  formatLotBarcodeString,
+  formatLotQRString,
+  generatePartNumber,
+  generateLotNumber,
+  generateBinSequence,
 } from '@/lib/stocking/barcodeUtils';
 import WarehouseScanner from './WarehouseScanner';
 import PartPutawayView from './PartPutawayView';
@@ -60,6 +64,7 @@ export default function WarehouseStockingHub({ tenantId }: WarehouseStockingHubP
   // Active Scanned Selection State
   const [activeScanQuery, setActiveScanQuery] = useState<string>('');
   const [selectedPart, setSelectedPart] = useState<Part | null>(null);
+  const [scannedLotNumber, setScannedLotNumber] = useState<string | undefined>(undefined);
   const [selectedBin, setSelectedBin] = useState<{ location: Location; binName: string } | null>(
     null
   );
@@ -72,12 +77,29 @@ export default function WarehouseStockingHub({ tenantId }: WarehouseStockingHubP
   // Quick Add Part Modal
   const [showAddPartModal, setShowAddPartModal] = useState(false);
   const [unrecognizedCode, setUnrecognizedCode] = useState<string>('');
+  const [modalDefaultLocId, setModalDefaultLocId] = useState<string>('');
+  const [modalDefaultBinName, setModalDefaultBinName] = useState<string>('');
 
   // Location / Bin Creation Dialog State
   const [showNewLocModal, setShowNewLocModal] = useState(false);
   const [newLocName, setNewLocName] = useState('');
   const [newLocBins, setNewLocBins] = useState('A-101, A-102, A-103, A-104');
+  const [binGenAisle, setBinGenAisle] = useState('A');
+  const [binGenLevel, setBinGenLevel] = useState(1);
+  const [binGenCount, setBinGenCount] = useState(6);
   const [isInitializingDefaults, setIsInitializingDefaults] = useState(false);
+
+  // Quick Add Bin to Existing Location State
+  const [addingBinToLocId, setAddingBinToLocId] = useState<string | null>(null);
+  const [quickBinInput, setQuickBinInput] = useState('');
+
+  // Custom Ad-Hoc Label Generator State in Print Station
+  const [customLabelType, setCustomLabelType] = useState<'part' | 'lot' | 'bin' | 'location'>('part');
+  const [customTitle, setCustomTitle] = useState(() => generatePartNumber('PRT', []));
+  const [customLot, setCustomLot] = useState(() => generateLotNumber('PRT'));
+  const [customSubtitle, setCustomSubtitle] = useState('Warehouse Material / Batch');
+  const [customBin, setCustomBin] = useState('A-101');
+  const [customQty, setCustomQty] = useState(1);
 
   // Handle Barcode or QR Code Scan
   const handleScanResolved = (rawCode: string) => {
@@ -88,24 +110,26 @@ export default function WarehouseStockingHub({ tenantId }: WarehouseStockingHubP
 
     if (resolution.type === 'part' && resolution.matchedPart) {
       setSelectedPart(resolution.matchedPart);
+      setScannedLotNumber(resolution.matchedLotNumber);
       setSelectedBin(null);
       setSelectedLocation(null);
       setActiveTab('scan_putaway');
     } else if (resolution.type === 'bin' && resolution.matchedBin) {
       setSelectedBin(resolution.matchedBin);
       setSelectedPart(null);
+      setScannedLotNumber(undefined);
       setSelectedLocation(resolution.matchedLocation || null);
       setActiveTab('scan_putaway');
     } else if (resolution.type === 'location' && resolution.matchedLocation) {
       setSelectedLocation(resolution.matchedLocation);
       setSelectedBin(null);
       setSelectedPart(null);
+      setScannedLotNumber(undefined);
       setActiveTab('browse_bins');
     } else if (resolution.multipleMatches) {
       setScanMessage(
-        `Multiple items matched "${rawCode}". Please choose from the options below.`
+        `Multiple items matched "${rawCode}". Showing primary match below.`
       );
-      // If parts exist, set first, else if bins exist, set first
       if (resolution.multipleMatches.parts?.length) {
         setSelectedPart(resolution.multipleMatches.parts[0]);
       } else if (resolution.multipleMatches.bins?.length) {
@@ -117,7 +141,7 @@ export default function WarehouseStockingHub({ tenantId }: WarehouseStockingHubP
       setSelectedLocation(null);
       setUnrecognizedCode(rawCode);
       setScanMessage(
-        `No part, bin, or location found matching "${rawCode}". You can create it as a new part or bin.`
+        `No part, lot, bin, or location found matching "${rawCode}". Create it now with an auto-generated Part # and Lot #.`
       );
     }
   };
@@ -128,15 +152,15 @@ export default function WarehouseStockingHub({ tenantId }: WarehouseStockingHubP
       setIsInitializingDefaults(true);
       await createLocation(tenantId, {
         name: 'Main Warehouse - Aisle A',
-        bins: ['Bin A-101', 'Bin A-102', 'Bin A-103', 'Bin A-104'],
+        bins: ['A-101', 'A-102', 'A-103', 'A-104'],
       });
       await createLocation(tenantId, {
         name: 'Main Warehouse - Aisle B',
-        bins: ['Bin B-201', 'Bin B-202', 'Bin B-203', 'Bin B-204'],
+        bins: ['B-201', 'B-202', 'B-203', 'B-204'],
       });
       await createLocation(tenantId, {
         name: 'Receiving Dock & Staging',
-        bins: ['Stage-01', 'Stage-02', 'Holding-Bay'],
+        bins: ['Stage-01', 'Stage-02', 'Quarantine-Bay'],
       });
     } catch (err) {
       console.error('Failed to initialize default locations:', err);
@@ -162,10 +186,29 @@ export default function WarehouseStockingHub({ tenantId }: WarehouseStockingHubP
       });
 
       setNewLocName('');
-      setNewLocBins('A-101, A-102');
+      setNewLocBins('A-101, A-102, A-103, A-104');
       setShowNewLocModal(false);
     } catch (err) {
       console.error('Failed to create location:', err);
+    }
+  };
+
+  // Add bin directly to an existing location card on the Storage Map
+  const handleAddBinToLocation = async (loc: Location) => {
+    const cleanBin = quickBinInput.trim();
+    if (!cleanBin) return;
+
+    try {
+      const currentBins = extractBinNamesFromLocation(loc);
+      if (!currentBins.some((b) => b.toLowerCase() === cleanBin.toLowerCase())) {
+        await updateLocation(tenantId, loc.id, {
+          bins: [...(loc.bins || []), cleanBin],
+        });
+      }
+      setQuickBinInput('');
+      setAddingBinToLocId(null);
+    } catch (err) {
+      console.error('Failed to add bin to location:', err);
     }
   };
 
@@ -174,20 +217,70 @@ export default function WarehouseStockingHub({ tenantId }: WarehouseStockingHubP
     return parts.filter((p) => !p.locationId || !p.binName);
   }, [parts]);
 
-  const isLoading = partsLoading || locationsLoading || poLoading;
+  // Flatten all tracked lots across all parts for Print Station & Lot Directory
+  const allTrackedLots = useMemo(() => {
+    const list: { part: Part; lot: LotRecord }[] = [];
+    for (const p of parts) {
+      if (p.lots && p.lots.length > 0) {
+        for (const l of p.lots) {
+          list.push({ part: p, lot: l });
+        }
+      } else if (p.lotNumber) {
+        list.push({
+          part: p,
+          lot: {
+            lotNumber: p.lotNumber,
+            quantity: p.quantity ?? 0,
+            locationId: p.locationId,
+            binName: p.binName,
+            expirationDate: p.expirationDate,
+            supplier: p.supplier,
+          },
+        });
+      }
+    }
+    return list;
+  }, [parts]);
+
+  const openQuickAddPart = (locId = '', binName = '', initialCode = '') => {
+    setModalDefaultLocId(locId);
+    setModalDefaultBinName(binName);
+    setUnrecognizedCode(initialCode);
+    setShowAddPartModal(true);
+  };
 
   return (
     <div style={styles.container}>
-      {/* Module Title & Quick Navigation */}
+      {/* Module Title, Action Toolbar & Sub-Navigation */}
       <div style={styles.hubHeader}>
         <div>
-          <h2 style={styles.hubTitle}>📥 Warehouse Stocking & Putaway</h2>
+          <h2 style={styles.hubTitle}>📥 Warehouse Stocking, Storage Map & Lot Labeling</h2>
           <p style={styles.hubSubtitle}>
-            Scan barcodes, manage shelf bins, execute putaway workflows, and print shelf & part labels.
+            Scan barcodes/QR, auto-generate Part # & Lot #, inspect the visual storage map, and print 1D/2D labels.
           </p>
         </div>
 
-        {/* Sub-navigation Tabs */}
+        {/* Prominent Creation & Labeling Action Bar */}
+        <div style={styles.topActionRow}>
+          <button
+            type="button"
+            style={styles.createPartHeroBtn}
+            onClick={() => openQuickAddPart()}
+          >
+            ⚡ New Part # & Lot #
+          </button>
+          <button
+            type="button"
+            style={styles.createLocHeroBtn}
+            onClick={() => setShowNewLocModal(true)}
+          >
+            🗄️ New Location / Bins
+          </button>
+        </div>
+      </div>
+
+      {/* Sub-navigation Tabs */}
+      <div style={styles.subTabsBar}>
         <div style={styles.subTabs}>
           <button
             type="button"
@@ -197,7 +290,7 @@ export default function WarehouseStockingHub({ tenantId }: WarehouseStockingHubP
             }}
             onClick={() => setActiveTab('scan_putaway')}
           >
-            🎯 Scan & Putaway
+            🎯 Scan, Receive & Putaway
           </button>
           <button
             type="button"
@@ -207,7 +300,7 @@ export default function WarehouseStockingHub({ tenantId }: WarehouseStockingHubP
             }}
             onClick={() => setActiveTab('browse_bins')}
           >
-            🗄️ Browse Bins & Shelves
+            🗺️ Storage Map & Bins ({locations.length})
           </button>
           <button
             type="button"
@@ -217,19 +310,37 @@ export default function WarehouseStockingHub({ tenantId }: WarehouseStockingHubP
             }}
             onClick={() => setActiveTab('print_station')}
           >
-            🏷️ Print Station
+            🏷️ Barcode / QR & Lot Print Station
           </button>
+        </div>
+
+        {/* Summary Pills */}
+        <div style={styles.summaryPills}>
+          <span style={styles.summaryPill}>
+            📦 <strong>{parts.length}</strong> Parts
+          </span>
+          <span style={styles.summaryPill}>
+            🧬 <strong>{allTrackedLots.length}</strong> Tracked Lots
+          </span>
+          <span
+            style={{
+              ...styles.summaryPill,
+              ...(unassignedParts.length > 0 ? styles.summaryPillWarn : {}),
+            }}
+          >
+            📥 <strong>{unassignedParts.length}</strong> Awaiting Putaway
+          </span>
         </div>
       </div>
 
-      {/* Main Tab Content */}
+      {/* Main Tab Content: SCAN & PUTAWAY */}
       {activeTab === 'scan_putaway' && (
         <div style={styles.tabContent}>
           {/* Universal Barcode & QR Scanner Bar */}
           <WarehouseScanner
             onScan={handleScanResolved}
             initialQuery={activeScanQuery}
-            placeholder="Scan barcode, QR, or enter Part # / Bin..."
+            placeholder="Scan barcode / QR, or enter Part #, Lot # (LOT-...), or Bin (A-101)..."
           />
 
           {/* Ambiguous or Unrecognized Messages */}
@@ -241,9 +352,9 @@ export default function WarehouseStockingHub({ tenantId }: WarehouseStockingHubP
                   <button
                     type="button"
                     style={styles.quickAddBtn}
-                    onClick={() => setShowAddPartModal(true)}
+                    onClick={() => openQuickAddPart('', '', unrecognizedCode)}
                   >
-                    ＋ Add as New Part
+                    ＋ Create Part / Lot for "{unrecognizedCode}"
                   </button>
                 </div>
               )}
@@ -254,16 +365,24 @@ export default function WarehouseStockingHub({ tenantId }: WarehouseStockingHubP
           {selectedPart ? (
             <div>
               <div style={styles.viewBanner}>
-                <span>Showing Scanned Part: <strong>{selectedPart.sku}</strong></span>
+                <span>
+                  Showing Part: <strong>{selectedPart.sku}</strong>
+                  {(scannedLotNumber || selectedPart.lotNumber) && (
+                    <span style={styles.bannerLotPill}>
+                      🏷️ Lot: {scannedLotNumber || selectedPart.lotNumber}
+                    </span>
+                  )}
+                </span>
                 <button
                   type="button"
                   style={styles.clearSelectionBtn}
                   onClick={() => {
                     setSelectedPart(null);
+                    setScannedLotNumber(undefined);
                     setActiveScanQuery('');
                   }}
                 >
-                  ✕ Clear
+                  ✕ Clear Selection
                 </button>
               </div>
               <PartPutawayView
@@ -271,6 +390,7 @@ export default function WarehouseStockingHub({ tenantId }: WarehouseStockingHubP
                 locations={locations}
                 purchaseOrders={purchaseOrders}
                 tenantId={tenantId}
+                initialLotNumber={scannedLotNumber}
                 onPartUpdated={(updated) => setSelectedPart(updated)}
                 onPrintLabel={(labelData) => setPrintModalData(labelData)}
                 onSelectBin={(loc, binName) => {
@@ -294,7 +414,7 @@ export default function WarehouseStockingHub({ tenantId }: WarehouseStockingHubP
                     setActiveScanQuery('');
                   }}
                 >
-                  ✕ Clear
+                  ✕ Clear Selection
                 </button>
               </div>
               <BinPutawayView
@@ -311,47 +431,106 @@ export default function WarehouseStockingHub({ tenantId }: WarehouseStockingHubP
               />
             </div>
           ) : (
-            /* Idle Screen: Unassigned Parts waiting for putaway */
+            /* Idle Screen: Quick Workflow Cards + Unassigned Putaway Queue */
             <div style={styles.idleSection}>
-              <div style={styles.idleCard}>
-                <span style={styles.idleIcon}>📱</span>
-                <h3 style={styles.idleTitle}>Ready to Scan or Putaway</h3>
-                <p style={styles.idleText}>
-                  Use your phone camera or barcode gun above to scan any Part, Shelf Bin, or Location code.
-                  Or tap an unassigned part below to begin putaway.
-                </p>
+              {/* 3-Step Logical Putaway & Labeling Workflow Banner */}
+              <div style={styles.workflowGrid}>
+                <div style={styles.workflowStepCard} onClick={() => openQuickAddPart()}>
+                  <div style={styles.workflowBadge}>1. Create & Auto-Number</div>
+                  <h4 style={styles.workflowCardTitle}>⚡ Auto-Generate Part # & Lot #</h4>
+                  <p style={styles.workflowCardText}>
+                    Receive new inventory or create a part with automatic sequential SKU (`PRT-1001`) and batch Lot # (`LOT-YYYYMMDD-...`).
+                  </p>
+                  <span style={styles.workflowActionLink}>Create Part & Lot →</span>
+                </div>
+
+                <div style={styles.workflowStepCard} onClick={() => setActiveTab('browse_bins')}>
+                  <div style={styles.workflowBadge}>2. Slotting & Storage Map</div>
+                  <h4 style={styles.workflowCardTitle}>🗺️ Interactive Storage Map</h4>
+                  <p style={styles.workflowCardText}>
+                    Inspect every aisle, shelf, and bin. See exact SKUs, quantities, and Lot #s inside each bin or stock directly into a shelf.
+                  </p>
+                  <span style={styles.workflowActionLink}>Open Storage Map →</span>
+                </div>
+
+                <div style={styles.workflowStepCard} onClick={() => setActiveTab('print_station')}>
+                  <div style={styles.workflowBadge}>3. Barcode & QR Labels</div>
+                  <h4 style={styles.workflowCardTitle}>🖨️ Print Part, Lot & Bin Labels</h4>
+                  <p style={styles.workflowCardText}>
+                    Generate physical Code128 1D barcodes and 2D QR codes for shelves, bins, parts, and specific batch lot numbers.
+                  </p>
+                  <span style={styles.workflowActionLink}>Open Print Station →</span>
+                </div>
               </div>
 
               {/* Unassigned Parts Waiting for Putaway */}
               <div style={styles.unassignedListSection}>
                 <div style={styles.unassignedHeader}>
-                  <h4 style={styles.unassignedTitle}>
-                    📥 Parts Awaiting Bin Putaway ({unassignedParts.length})
-                  </h4>
-                  <span style={styles.unassignedSub}>
-                    Materials received in stock with no shelf or bin assigned
-                  </span>
+                  <div>
+                    <h4 style={styles.unassignedTitle}>
+                      📥 Inbound Queue: Parts & Lots Awaiting Bin Putaway ({unassignedParts.length})
+                    </h4>
+                    <span style={styles.unassignedSub}>
+                      Materials received in stock that need to be assigned to a warehouse location & shelf bin
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    style={styles.secondaryActionBtn}
+                    onClick={() => openQuickAddPart()}
+                  >
+                    ＋ Receive New Part / Batch
+                  </button>
                 </div>
 
                 {unassignedParts.length === 0 ? (
                   <div style={styles.allAssignedNotice}>
-                    ✓ All inventory parts are currently assigned to warehouse bins!
+                    ✓ All inventory parts and lots are currently assigned to warehouse bins!
                   </div>
                 ) : (
                   <div style={styles.unassignedGrid}>
-                    {unassignedParts.slice(0, 8).map((part) => (
+                    {unassignedParts.slice(0, 12).map((part) => (
                       <div
                         key={part.id}
                         style={styles.unassignedItemCard}
                         onClick={() => setSelectedPart(part)}
                       >
-                        <div style={styles.unassignedSku}>{part.sku || 'No SKU'}</div>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px' }}>
+                          <div style={styles.unassignedSku}>{part.sku || 'No SKU'}</div>
+                          {part.lotNumber && (
+                            <span style={styles.miniLotPill}>Lot: {part.lotNumber}</span>
+                          )}
+                        </div>
                         <div style={styles.unassignedDesc}>{part.description || 'No description'}</div>
                         <div style={styles.unassignedFooter}>
                           <span style={styles.unassignedQty}>Qty: {part.quantity ?? 0}</span>
-                          <button type="button" style={styles.putawayDirectBtn}>
-                            Putaway →
-                          </button>
+                          <div style={{ display: 'flex', gap: '6px' }}>
+                            <button
+                              type="button"
+                              style={styles.miniPrintBtn}
+                              title="Print Part/Lot Label"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setPrintModalData({
+                                  type: 'part',
+                                  title: part.sku || part.id,
+                                  subtitle: part.description,
+                                  barcodeValue: formatPartBarcodeString(part.sku || part.id, part.lotNumber),
+                                  qrValue: formatPartQRString(part.sku || part.id, part.id, part.lotNumber),
+                                  lotNumber: part.lotNumber,
+                                  expirationDate: part.expirationDate,
+                                  quantity: part.quantity,
+                                  parLevel: part.parLevel,
+                                  tenantId,
+                                });
+                              }}
+                            >
+                              🖨️
+                            </button>
+                            <button type="button" style={styles.putawayDirectBtn}>
+                              Putaway →
+                            </button>
+                          </div>
                         </div>
                       </div>
                     ))}
@@ -363,17 +542,17 @@ export default function WarehouseStockingHub({ tenantId }: WarehouseStockingHubP
         </div>
       )}
 
-      {/* Browse Bins & Locations Tab */}
+      {/* STORAGE MAP & BINS TAB */}
       {activeTab === 'browse_bins' && (
         <div style={styles.tabContent}>
           <div style={styles.browseHeader}>
             <div>
-              <h3 style={styles.browseTitle}>Warehouse Locations & Bins</h3>
+              <h3 style={styles.browseTitle}>🗺️ Visual Warehouse Storage Map & Bin Directory</h3>
               <p style={styles.browseSubtitle}>
-                Select any bin to see its assigned inventory or print shelf labels.
+                Every storage location and shelf bin displays its live Part SKUs, Lot Numbers, stock health, and 1-click label printing or putaway.
               </p>
             </div>
-            <div style={{ display: 'flex', gap: '8px' }}>
+            <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
               {locations.length === 0 && (
                 <button
                   type="button"
@@ -381,15 +560,22 @@ export default function WarehouseStockingHub({ tenantId }: WarehouseStockingHubP
                   disabled={isInitializingDefaults}
                   onClick={handleInitializeDefaultLocations}
                 >
-                  {isInitializingDefaults ? 'Initializing...' : '⚡ Seed Default Bins'}
+                  {isInitializingDefaults ? 'Initializing...' : '⚡ Seed Default Warehouse Map'}
                 </button>
               )}
+              <button
+                type="button"
+                style={styles.secondaryActionBtn}
+                onClick={() => openQuickAddPart()}
+              >
+                ＋ New Part & Lot #
+              </button>
               <button
                 type="button"
                 style={styles.primaryActionBtn}
                 onClick={() => setShowNewLocModal(true)}
               >
-                ＋ New Location
+                ＋ New Location / Aisle
               </button>
             </div>
           </div>
@@ -397,7 +583,7 @@ export default function WarehouseStockingHub({ tenantId }: WarehouseStockingHubP
           {locations.length === 0 ? (
             <div style={styles.noLocationsCard}>
               <h4>No storage locations set up yet</h4>
-              <p>Initialize default warehouse aisles or create your own custom locations and bins.</p>
+              <p>Initialize default warehouse aisles (Aisle A, Aisle B, Receiving Dock) or create your own custom locations and bin sequences.</p>
               <button
                 type="button"
                 style={styles.primaryActionBtn}
@@ -410,34 +596,79 @@ export default function WarehouseStockingHub({ tenantId }: WarehouseStockingHubP
             <div style={styles.locationsList}>
               {locations.map((loc) => {
                 const binList = extractBinNamesFromLocation(loc);
+                const partsInLoc = parts.filter((p) => p.locationId === loc.id);
                 return (
                   <div key={loc.id} style={styles.locationCard}>
                     <div style={styles.locCardTop}>
                       <div>
-                        <h4 style={styles.locationName}>{loc.name || loc.id}</h4>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+                          <h4 style={styles.locationName}>🏢 {loc.name || loc.id}</h4>
+                          <span style={styles.locStatPill}>{binList.length} Bins</span>
+                          <span style={styles.locStatPill}>{partsInLoc.length} Parts Stored</span>
+                        </div>
                         <span style={styles.binsCountText}>
-                          {binList.length} Bins / Shelves
+                          Location Code: <code>LOC:{loc.id}</code>
                         </span>
                       </div>
-                      <button
-                        type="button"
-                        style={styles.printLocBtn}
-                        onClick={() =>
-                          setPrintModalData({
-                            type: 'location',
-                            title: `LOC: ${loc.name || loc.id}`,
-                            subtitle: `${binList.length} Storage Bins`,
-                            barcodeValue: formatLocationBarcodeString(loc.id),
-                            qrValue: formatLocationQRString(loc.id),
-                            tenantId,
-                          })
-                        }
-                      >
-                        🏷️ Print Loc Label
-                      </button>
+                      <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                        <button
+                          type="button"
+                          style={styles.printLocBtn}
+                          onClick={() => {
+                            setAddingBinToLocId(addingBinToLocId === loc.id ? null : loc.id);
+                            setQuickBinInput('');
+                          }}
+                        >
+                          ＋ Add Bin to Location
+                        </button>
+                        <button
+                          type="button"
+                          style={styles.printLocBtn}
+                          onClick={() =>
+                            setPrintModalData({
+                              type: 'location',
+                              title: `LOC: ${loc.name || loc.id}`,
+                              subtitle: `${binList.length} Storage Bins`,
+                              barcodeValue: formatLocationBarcodeString(loc.id),
+                              qrValue: formatLocationQRString(loc.id),
+                              tenantId,
+                            })
+                          }
+                        >
+                          🏷️ Print Location Label
+                        </button>
+                      </div>
                     </div>
 
-                    {/* Bins Grid */}
+                    {/* Inline Add Bin Form if active for this Location */}
+                    {addingBinToLocId === loc.id && (
+                      <div style={styles.inlineAddBinRow}>
+                        <input
+                          type="text"
+                          value={quickBinInput}
+                          onChange={(e) => setQuickBinInput(e.target.value)}
+                          placeholder="Enter new Bin Name (e.g. A-105)..."
+                          style={styles.inlineBinInput}
+                          autoFocus
+                        />
+                        <button
+                          type="button"
+                          style={styles.primaryActionBtn}
+                          onClick={() => handleAddBinToLocation(loc)}
+                        >
+                          Save Bin
+                        </button>
+                        <button
+                          type="button"
+                          style={styles.secondaryBtn}
+                          onClick={() => setAddingBinToLocId(null)}
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    )}
+
+                    {/* Visual Storage Map Bins Grid */}
                     <div style={styles.binsGrid}>
                       {binList.map((binName, bIdx) => {
                         const partsInBin = parts.filter(
@@ -449,11 +680,18 @@ export default function WarehouseStockingHub({ tenantId }: WarehouseStockingHubP
                           (acc, p) => acc + (p.quantity || 0),
                           0
                         );
+                        const hasLowStock = partsInBin.some(
+                          (p) => (p.quantity ?? 0) < (p.parLevel ?? 0)
+                        );
 
                         return (
                           <div
                             key={bIdx}
-                            style={styles.binTile}
+                            style={{
+                              ...styles.binTile,
+                              ...(partsInBin.length > 0 ? styles.binTileOccupied : {}),
+                              ...(hasLowStock ? styles.binTileLowStock : {}),
+                            }}
                             onClick={() => {
                               setSelectedBin({ location: loc, binName });
                               setSelectedPart(null);
@@ -461,35 +699,86 @@ export default function WarehouseStockingHub({ tenantId }: WarehouseStockingHubP
                             }}
                           >
                             <div style={styles.binTileTop}>
-                              <span style={styles.binTileName}>{binName}</span>
-                              <button
-                                type="button"
-                                style={styles.binTilePrint}
-                                title="Print this bin label"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  setPrintModalData({
-                                    type: 'bin',
-                                    title: `BIN: ${binName}`,
-                                    subtitle: `Location: ${loc.name || loc.id}`,
-                                    barcodeValue: formatBinBarcodeString(binName),
-                                    qrValue: formatBinQRString(loc.id, binName),
-                                    locationName: loc.name || loc.id,
-                                    binName,
-                                    tenantId,
-                                  });
-                                }}
-                              >
-                                🖨️
-                              </button>
+                              <span style={styles.binTileName}>🗄️ {binName}</span>
+                              <div style={{ display: 'flex', gap: '4px' }}>
+                                <button
+                                  type="button"
+                                  style={styles.binTileActionBtn}
+                                  title="Create & stock a new Part + Lot directly in this bin"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    openQuickAddPart(loc.id, binName);
+                                  }}
+                                >
+                                  ＋Part
+                                </button>
+                                <button
+                                  type="button"
+                                  style={styles.binTilePrint}
+                                  title="Print this bin barcode/QR label"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setPrintModalData({
+                                      type: 'bin',
+                                      title: `BIN: ${binName}`,
+                                      subtitle: `Location: ${loc.name || loc.id}`,
+                                      barcodeValue: formatBinBarcodeString(binName),
+                                      qrValue: formatBinQRString(loc.id, binName),
+                                      locationName: loc.name || loc.id,
+                                      binName,
+                                      tenantId,
+                                    });
+                                  }}
+                                >
+                                  🖨️
+                                </button>
+                              </div>
                             </div>
 
                             <div style={styles.binTileStats}>
                               <span>
-                                {partsInBin.length} {partsInBin.length === 1 ? 'part' : 'parts'}
+                                <strong>{partsInBin.length}</strong> {partsInBin.length === 1 ? 'SKU' : 'SKUs'}
                               </span>
-                              <span>{totalUnits} units</span>
+                              <span>
+                                <strong>{totalUnits}</strong> units
+                              </span>
                             </div>
+
+                            {/* Obvious Part # and Lot # Preview Pills inside the Storage Map Tile */}
+                            {partsInBin.length > 0 ? (
+                              <div style={styles.binContentsPreview}>
+                                {partsInBin.slice(0, 3).map((p) => (
+                                  <div
+                                    key={p.id}
+                                    style={styles.binPartChip}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setSelectedPart(p);
+                                      setSelectedBin(null);
+                                      setActiveTab('scan_putaway');
+                                    }}
+                                    title={`${p.sku} — ${p.description || ''} ${p.lotNumber ? `(Lot: ${p.lotNumber})` : ''}`}
+                                  >
+                                    <div style={styles.binPartChipHeader}>
+                                      <span style={styles.binPartChipSku}>{p.sku}</span>
+                                      <span style={styles.binPartChipQty}>×{p.quantity ?? 0}</span>
+                                    </div>
+                                    {p.lotNumber && (
+                                      <div style={styles.binPartChipLot}>
+                                        Lot: {p.lotNumber}
+                                      </div>
+                                    )}
+                                  </div>
+                                ))}
+                                {partsInBin.length > 3 && (
+                                  <div style={styles.morePartsHint}>
+                                    +{partsInBin.length - 3} more in bin...
+                                  </div>
+                                )}
+                              </div>
+                            ) : (
+                              <div style={styles.emptyBinTileHint}>Empty — Click to Putaway</div>
+                            )}
                           </div>
                         );
                       })}
@@ -502,24 +791,173 @@ export default function WarehouseStockingHub({ tenantId }: WarehouseStockingHubP
         </div>
       )}
 
-      {/* Print Station Tab */}
+      {/* PRINT STATION TAB */}
       {activeTab === 'print_station' && (
         <div style={styles.tabContent}>
+          {/* Custom / On-Demand Barcode, QR, Part # & Lot # Label Generator */}
+          <div style={styles.customGeneratorCard}>
+            <div style={styles.customGenHeader}>
+              <div>
+                <h3 style={styles.printStationTitle}>⚡ Custom Part #, Lot # & Bin Label Generator</h3>
+                <p style={styles.printStationSubtitle}>
+                  Auto-generate a fresh Part Number, Batch Lot Number, or Bin Code on the fly and immediately print a 1D Barcode + 2D QR label.
+                </p>
+              </div>
+              <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  style={styles.secondaryActionBtn}
+                  onClick={() => {
+                    const nextPart = generatePartNumber('PRT', parts);
+                    const nextLot = generateLotNumber(nextPart);
+                    setCustomTitle(nextPart);
+                    setCustomLot(nextLot);
+                    setCustomLabelType('part');
+                  }}
+                >
+                  🎲 Generate Next Part # & Lot #
+                </button>
+                <button
+                  type="button"
+                  style={styles.primaryActionBtn}
+                  onClick={() => {
+                    const isBin = customLabelType === 'bin';
+                    const isLoc = customLabelType === 'location';
+                    const isLotOnly = customLabelType === 'lot';
+
+                    const barcodeVal = isBin
+                      ? formatBinBarcodeString(customBin || customTitle)
+                      : isLoc
+                      ? formatLocationBarcodeString(customTitle)
+                      : isLotOnly
+                      ? formatLotBarcodeString(customLot || customTitle)
+                      : formatPartBarcodeString(customTitle, customLot);
+
+                    const qrVal = isBin
+                      ? formatBinQRString('warehouse', customBin || customTitle)
+                      : isLoc
+                      ? formatLocationQRString(customTitle)
+                      : isLotOnly
+                      ? formatLotQRString(customTitle, customLot)
+                      : formatPartQRString(customTitle, undefined, customLot);
+
+                    setPrintModalData({
+                      type: customLabelType,
+                      title: isBin
+                        ? `BIN: ${customBin || customTitle}`
+                        : isLoc
+                        ? `LOC: ${customTitle}`
+                        : isLotOnly
+                        ? `LOT: ${customLot}`
+                        : customTitle,
+                      subtitle: customSubtitle,
+                      barcodeValue: barcodeVal,
+                      qrValue: qrVal,
+                      lotNumber: !isBin && !isLoc ? customLot || undefined : undefined,
+                      binName: customBin || undefined,
+                      quantity: !isBin && !isLoc ? customQty : undefined,
+                      tenantId,
+                    });
+                  }}
+                >
+                  🖨️ Preview & Print Custom Label
+                </button>
+              </div>
+            </div>
+
+            <div style={styles.customGenGrid}>
+              <div>
+                <label style={styles.modalLabel}>Label Type</label>
+                <select
+                  value={customLabelType}
+                  onChange={(e) => setCustomLabelType(e.target.value as any)}
+                  style={styles.modalInput}
+                >
+                  <option value="part">Part + Lot Label</option>
+                  <option value="lot">Dedicated Batch / Lot Label</option>
+                  <option value="bin">Warehouse Shelf / Bin Label</option>
+                  <option value="location">Storage Location Label</option>
+                </select>
+              </div>
+
+              <div>
+                <label style={styles.modalLabel}>Part Number (SKU) / Code</label>
+                <input
+                  type="text"
+                  value={customTitle}
+                  onChange={(e) => setCustomTitle(e.target.value)}
+                  style={{ ...styles.modalInput, fontWeight: 700 }}
+                  placeholder="e.g. PRT-1005"
+                />
+              </div>
+
+              <div>
+                <label style={styles.modalLabel}>Batch / Lot Number</label>
+                <input
+                  type="text"
+                  value={customLot}
+                  onChange={(e) => setCustomLot(e.target.value)}
+                  style={{ ...styles.modalInput, fontFamily: 'monospace' }}
+                  placeholder="e.g. LOT-20261020-..."
+                />
+              </div>
+
+              <div>
+                <label style={styles.modalLabel}>Description / Subtitle</label>
+                <input
+                  type="text"
+                  value={customSubtitle}
+                  onChange={(e) => setCustomSubtitle(e.target.value)}
+                  style={styles.modalInput}
+                  placeholder="Description on label"
+                />
+              </div>
+
+              <div>
+                <label style={styles.modalLabel}>Bin / Shelf Assignment</label>
+                <input
+                  type="text"
+                  value={customBin}
+                  onChange={(e) => setCustomBin(e.target.value)}
+                  style={styles.modalInput}
+                  placeholder="e.g. A-101"
+                />
+              </div>
+
+              <div>
+                <label style={styles.modalLabel}>Batch Qty</label>
+                <input
+                  type="number"
+                  min={1}
+                  value={customQty}
+                  onChange={(e) => setCustomQty(Math.max(1, parseInt(e.target.value) || 1))}
+                  style={styles.modalInput}
+                />
+              </div>
+            </div>
+          </div>
+
+          {/* Catalog Print Station Directory */}
           <div style={styles.printStationCard}>
-            <h3 style={styles.printStationTitle}>🖨️ Label Printing Station</h3>
+            <h3 style={styles.printStationTitle}>🖨️ Catalog Label Printing Station</h3>
             <p style={styles.printStationSubtitle}>
-              Select any inventory part, warehouse bin, or storage location to preview and print Code128 barcodes and 2D QR labels.
+              Select any existing inventory part, tracked batch lot number, or warehouse bin to print Code128 barcodes and 2D QR labels.
             </p>
 
             <div style={styles.stationGrid}>
               {/* Print Part Label Section */}
               <div style={styles.stationCol}>
-                <h4 style={styles.stationColTitle}>📦 Print Part / Material Labels</h4>
+                <h4 style={styles.stationColTitle}>📦 Part / Material Labels ({parts.length})</h4>
                 <div style={styles.quickItemList}>
-                  {parts.slice(0, 15).map((part) => (
+                  {parts.slice(0, 20).map((part) => (
                     <div key={part.id} style={styles.quickItemRow}>
                       <div>
-                        <strong>{part.sku}</strong>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                          <strong>{part.sku}</strong>
+                          {part.lotNumber && (
+                            <span style={styles.miniLotPill}>Lot: {part.lotNumber}</span>
+                          )}
+                        </div>
                         <div style={styles.quickItemSub}>{part.description}</div>
                       </div>
                       <button
@@ -530,8 +968,10 @@ export default function WarehouseStockingHub({ tenantId }: WarehouseStockingHubP
                             type: 'part',
                             title: part.sku || part.id,
                             subtitle: part.description,
-                            barcodeValue: formatPartBarcodeString(part.sku || part.id),
-                            qrValue: formatPartQRString(part.sku || part.id, part.id),
+                            barcodeValue: formatPartBarcodeString(part.sku || part.id, part.lotNumber),
+                            qrValue: formatPartQRString(part.sku || part.id, part.id, part.lotNumber),
+                            lotNumber: part.lotNumber,
+                            expirationDate: part.expirationDate,
                             locationName: part.locationId,
                             binName: part.binName,
                             quantity: part.quantity,
@@ -547,9 +987,58 @@ export default function WarehouseStockingHub({ tenantId }: WarehouseStockingHubP
                 </div>
               </div>
 
+              {/* Print Lot / Batch Labels Section */}
+              <div style={styles.stationCol}>
+                <h4 style={styles.stationColTitle}>
+                  🧬 Batch / Lot Number Labels ({allTrackedLots.length})
+                </h4>
+                <div style={styles.quickItemList}>
+                  {allTrackedLots.length === 0 ? (
+                    <div style={{ fontSize: '0.8125rem', color: '#64748b', padding: '12px' }}>
+                      No lots recorded yet. Create a part or receive a batch to generate Lot #s.
+                    </div>
+                  ) : (
+                    allTrackedLots.slice(0, 20).map(({ part, lot }, idx) => (
+                      <div key={`${part.id}-${lot.lotNumber}-${idx}`} style={styles.quickItemRow}>
+                        <div>
+                          <strong style={{ fontFamily: 'monospace', color: '#1e40af' }}>
+                            {lot.lotNumber}
+                          </strong>
+                          <div style={styles.quickItemSub}>
+                            Part: <strong>{part.sku}</strong> • Qty: {lot.quantity}
+                            {(lot.binName || part.binName) && ` • Bin: ${lot.binName || part.binName}`}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          style={styles.quickPrintBtn}
+                          onClick={() =>
+                            setPrintModalData({
+                              type: 'lot',
+                              title: `LOT: ${lot.lotNumber}`,
+                              subtitle: `${part.sku} — ${part.description || ''}`,
+                              barcodeValue: formatLotBarcodeString(lot.lotNumber),
+                              qrValue: formatLotQRString(part.sku || part.id, lot.lotNumber),
+                              lotNumber: lot.lotNumber,
+                              expirationDate: lot.expirationDate,
+                              locationName: lot.locationId || part.locationId,
+                              binName: lot.binName || part.binName,
+                              quantity: lot.quantity,
+                              tenantId,
+                            })
+                          }
+                        >
+                          Print Lot
+                        </button>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+
               {/* Print Bin Label Section */}
               <div style={styles.stationCol}>
-                <h4 style={styles.stationColTitle}>🏷️ Print Shelf / Bin Labels</h4>
+                <h4 style={styles.stationColTitle}>🏷️ Shelf / Bin Labels</h4>
                 <div style={styles.quickItemList}>
                   {locations.flatMap((loc) =>
                     extractBinNamesFromLocation(loc).map((binName, idx) => (
@@ -574,7 +1063,7 @@ export default function WarehouseStockingHub({ tenantId }: WarehouseStockingHubP
                             })
                           }
                         >
-                          Print Label
+                          Print Bin
                         </button>
                       </div>
                     ))
@@ -600,8 +1089,13 @@ export default function WarehouseStockingHub({ tenantId }: WarehouseStockingHubP
         <QuickAddPartModal
           tenantId={tenantId}
           initialSku={unrecognizedCode}
+          existingParts={parts}
+          locations={locations}
+          defaultLocationId={modalDefaultLocId}
+          defaultBinName={modalDefaultBinName}
           onPartCreated={(newPart: Part) => {
             setSelectedPart(newPart);
+            setScannedLotNumber(newPart.lotNumber);
             setSelectedBin(null);
             setShowAddPartModal(false);
             setScanMessage(null);
@@ -610,26 +1104,80 @@ export default function WarehouseStockingHub({ tenantId }: WarehouseStockingHubP
         />
       )}
 
-      {/* New Location Modal */}
+      {/* New Location & Auto-Generate Bin Sequence Modal */}
       {showNewLocModal && (
         <div style={styles.modalBackdrop} onClick={() => setShowNewLocModal(false)}>
           <div style={styles.newLocModal} onClick={(e) => e.stopPropagation()}>
-            <h3 style={{ margin: '0 0 12px 0' }}>＋ Create Storage Location</h3>
+            <h3 style={{ margin: '0 0 6px 0' }}>🗄️ Create Storage Location & Bin Sequence</h3>
+            <p style={{ margin: '0 0 14px 0', fontSize: '0.8125rem', color: '#64748b' }}>
+              Create a warehouse zone/aisle and auto-generate standardized shelf bin numbers.
+            </p>
             <form onSubmit={handleCreateNewLocation}>
               <div style={{ marginBottom: '12px' }}>
-                <label style={styles.modalLabel}>Location Name</label>
+                <label style={styles.modalLabel}>Location / Zone Name</label>
                 <input
                   type="text"
                   value={newLocName}
                   onChange={(e) => setNewLocName(e.target.value)}
-                  placeholder="e.g. Zone C - Mezzanine"
+                  placeholder="e.g. Zone C - Cold Storage / Aisle C"
                   style={styles.modalInput}
                   required
                 />
               </div>
 
+              {/* Bin Sequence Auto-Generator Helper */}
+              <div style={styles.binGenBox}>
+                <div style={{ fontSize: '0.75rem', fontWeight: 700, color: '#1e40af', marginBottom: '8px' }}>
+                  ⚡ Auto-Generate Bin Sequence
+                </div>
+                <div style={{ display: 'flex', gap: '8px', alignItems: 'flex-end', flexWrap: 'wrap' }}>
+                  <div style={{ flex: 1, minWidth: '70px' }}>
+                    <label style={styles.modalLabel}>Aisle</label>
+                    <input
+                      type="text"
+                      value={binGenAisle}
+                      onChange={(e) => setBinGenAisle(e.target.value)}
+                      style={styles.modalInput}
+                      placeholder="C"
+                    />
+                  </div>
+                  <div style={{ flex: 1, minWidth: '70px' }}>
+                    <label style={styles.modalLabel}>Shelf Level</label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={9}
+                      value={binGenLevel}
+                      onChange={(e) => setBinGenLevel(Number(e.target.value) || 1)}
+                      style={styles.modalInput}
+                    />
+                  </div>
+                  <div style={{ flex: 1, minWidth: '70px' }}>
+                    <label style={styles.modalLabel}># of Bins</label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={50}
+                      value={binGenCount}
+                      onChange={(e) => setBinGenCount(Number(e.target.value) || 4)}
+                      style={styles.modalInput}
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    style={styles.primaryActionBtn}
+                    onClick={() => {
+                      const generated = generateBinSequence(binGenAisle, binGenLevel, binGenCount);
+                      setNewLocBins(generated.join(', '));
+                    }}
+                  >
+                    Generate Bins
+                  </button>
+                </div>
+              </div>
+
               <div style={{ marginBottom: '16px' }}>
-                <label style={styles.modalLabel}>Bins (Comma-separated)</label>
+                <label style={styles.modalLabel}>Bins List (Comma-separated)</label>
                 <input
                   type="text"
                   value={newLocBins}
@@ -648,7 +1196,7 @@ export default function WarehouseStockingHub({ tenantId }: WarehouseStockingHubP
                   Cancel
                 </button>
                 <button type="submit" style={styles.primaryActionBtn}>
-                  Save Location
+                  Save Location & Bins
                 </button>
               </div>
             </form>
@@ -663,7 +1211,7 @@ const styles: Record<string, React.CSSProperties> = {
   container: {
     display: 'flex',
     flexDirection: 'column',
-    gap: '20px',
+    gap: '16px',
   },
   hubHeader: {
     display: 'flex',
@@ -678,7 +1226,7 @@ const styles: Record<string, React.CSSProperties> = {
   },
   hubTitle: {
     margin: '0 0 4px 0',
-    fontSize: '1.5rem',
+    fontSize: '1.45rem',
     fontWeight: 800,
     color: '#0f172a',
     letterSpacing: '-0.02em',
@@ -688,10 +1236,43 @@ const styles: Record<string, React.CSSProperties> = {
     fontSize: '0.875rem',
     color: '#64748b',
   },
+  topActionRow: {
+    display: 'flex',
+    gap: '10px',
+    flexWrap: 'wrap',
+  },
+  createPartHeroBtn: {
+    padding: '10px 16px',
+    backgroundColor: '#2563eb',
+    color: '#ffffff',
+    border: 'none',
+    borderRadius: '8px',
+    fontSize: '0.875rem',
+    fontWeight: 700,
+    cursor: 'pointer',
+    boxShadow: '0 2px 4px rgba(37, 99, 235, 0.2)',
+  },
+  createLocHeroBtn: {
+    padding: '10px 16px',
+    backgroundColor: '#0f172a',
+    color: '#ffffff',
+    border: 'none',
+    borderRadius: '8px',
+    fontSize: '0.875rem',
+    fontWeight: 600,
+    cursor: 'pointer',
+  },
+  subTabsBar: {
+    display: 'flex',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: '12px',
+  },
   subTabs: {
     display: 'flex',
     gap: '6px',
-    backgroundColor: '#f1f5f9',
+    backgroundColor: '#e2e8f0',
     padding: '4px',
     borderRadius: '8px',
     flexWrap: 'wrap',
@@ -711,6 +1292,24 @@ const styles: Record<string, React.CSSProperties> = {
     backgroundColor: '#ffffff',
     color: '#1d4ed8',
     boxShadow: '0 1px 3px rgba(0, 0, 0, 0.08)',
+  },
+  summaryPills: {
+    display: 'flex',
+    gap: '8px',
+    flexWrap: 'wrap',
+  },
+  summaryPill: {
+    padding: '6px 12px',
+    backgroundColor: '#ffffff',
+    border: '1px solid #e2e8f0',
+    borderRadius: '999px',
+    fontSize: '0.75rem',
+    color: '#334155',
+  },
+  summaryPillWarn: {
+    backgroundColor: '#fffbeb',
+    borderColor: '#fde68a',
+    color: '#92400e',
   },
   tabContent: {
     display: 'flex',
@@ -755,6 +1354,17 @@ const styles: Record<string, React.CSSProperties> = {
     color: '#1e40af',
     fontSize: '0.875rem',
     marginBottom: '12px',
+    flexWrap: 'wrap',
+    gap: '8px',
+  },
+  bannerLotPill: {
+    marginLeft: '10px',
+    padding: '2px 8px',
+    backgroundColor: '#dbeafe',
+    borderRadius: '6px',
+    fontFamily: 'monospace',
+    fontWeight: 700,
+    fontSize: '0.8125rem',
   },
   clearSelectionBtn: {
     background: 'none',
@@ -769,30 +1379,50 @@ const styles: Record<string, React.CSSProperties> = {
     flexDirection: 'column',
     gap: '20px',
   },
-  idleCard: {
+  workflowGrid: {
+    display: 'grid',
+    gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))',
+    gap: '14px',
+  },
+  workflowStepCard: {
     backgroundColor: '#ffffff',
     borderRadius: '12px',
-    padding: '32px 20px',
-    textAlign: 'center',
-    border: '1px dashed #cbd5e1',
+    padding: '18px',
+    border: '1px solid #e2e8f0',
+    cursor: 'pointer',
+    display: 'flex',
+    flexDirection: 'column',
+    justifyContent: 'space-between',
+    boxShadow: '0 1px 2px rgba(0, 0, 0, 0.03)',
   },
-  idleIcon: {
-    fontSize: '2.5rem',
-    display: 'block',
-    marginBottom: '10px',
+  workflowBadge: {
+    display: 'inline-block',
+    width: 'fit-content',
+    fontSize: '0.6875rem',
+    fontWeight: 700,
+    textTransform: 'uppercase',
+    backgroundColor: '#eff6ff',
+    color: '#1d4ed8',
+    padding: '3px 8px',
+    borderRadius: '6px',
+    marginBottom: '8px',
   },
-  idleTitle: {
+  workflowCardTitle: {
     margin: '0 0 6px 0',
-    fontSize: '1.25rem',
+    fontSize: '1.05rem',
+    fontWeight: 700,
     color: '#0f172a',
   },
-  idleText: {
-    margin: 0,
-    fontSize: '0.875rem',
+  workflowCardText: {
+    margin: '0 0 12px 0',
+    fontSize: '0.8125rem',
     color: '#64748b',
-    maxWidth: '480px',
-    marginLeft: 'auto',
-    marginRight: 'auto',
+    lineHeight: 1.4,
+  },
+  workflowActionLink: {
+    fontSize: '0.8125rem',
+    fontWeight: 700,
+    color: '#2563eb',
   },
   unassignedListSection: {
     backgroundColor: '#ffffff',
@@ -801,6 +1431,11 @@ const styles: Record<string, React.CSSProperties> = {
     border: '1px solid #e2e8f0',
   },
   unassignedHeader: {
+    display: 'flex',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: '10px',
     marginBottom: '14px',
   },
   unassignedTitle: {
@@ -823,7 +1458,7 @@ const styles: Record<string, React.CSSProperties> = {
   },
   unassignedGrid: {
     display: 'grid',
-    gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))',
+    gridTemplateColumns: 'repeat(auto-fill, minmax(240px, 1fr))',
     gap: '12px',
   },
   unassignedItemCard: {
@@ -839,10 +1474,20 @@ const styles: Record<string, React.CSSProperties> = {
     color: '#0f172a',
     fontSize: '0.9375rem',
   },
+  miniLotPill: {
+    backgroundColor: '#eff6ff',
+    color: '#1e40af',
+    border: '1px solid #bfdbfe',
+    fontSize: '0.6875rem',
+    fontFamily: 'monospace',
+    fontWeight: 600,
+    padding: '1px 6px',
+    borderRadius: '4px',
+  },
   unassignedDesc: {
     fontSize: '0.8125rem',
     color: '#64748b',
-    marginTop: '2px',
+    marginTop: '4px',
     whiteSpace: 'nowrap',
     overflow: 'hidden',
     textOverflow: 'ellipsis',
@@ -859,6 +1504,14 @@ const styles: Record<string, React.CSSProperties> = {
     fontSize: '0.75rem',
     color: '#475569',
     fontWeight: 600,
+  },
+  miniPrintBtn: {
+    padding: '4px 7px',
+    backgroundColor: '#ffffff',
+    border: '1px solid #cbd5e1',
+    borderRadius: '4px',
+    fontSize: '0.75rem',
+    cursor: 'pointer',
   },
   putawayDirectBtn: {
     padding: '4px 8px',
@@ -937,62 +1590,179 @@ const styles: Record<string, React.CSSProperties> = {
     marginBottom: '14px',
     paddingBottom: '10px',
     borderBottom: '1px solid #f1f5f9',
+    flexWrap: 'wrap',
+    gap: '10px',
   },
   locationName: {
     margin: 0,
-    fontSize: '1.125rem',
+    fontSize: '1.15rem',
     color: '#0f172a',
-    fontWeight: 700,
+    fontWeight: 800,
+  },
+  locStatPill: {
+    backgroundColor: '#f1f5f9',
+    color: '#334155',
+    padding: '2px 8px',
+    borderRadius: '999px',
+    fontSize: '0.75rem',
+    fontWeight: 600,
   },
   binsCountText: {
     fontSize: '0.75rem',
     color: '#64748b',
   },
   printLocBtn: {
-    padding: '4px 10px',
+    padding: '5px 10px',
     backgroundColor: '#ffffff',
     border: '1px solid #cbd5e1',
     borderRadius: '6px',
     fontSize: '0.75rem',
+    fontWeight: 600,
     cursor: 'pointer',
     color: '#334155',
   },
+  inlineAddBinRow: {
+    display: 'flex',
+    gap: '8px',
+    marginBottom: '14px',
+    padding: '10px',
+    backgroundColor: '#f8fafc',
+    borderRadius: '8px',
+    border: '1px solid #cbd5e1',
+    flexWrap: 'wrap',
+  },
+  inlineBinInput: {
+    flex: 1,
+    minWidth: '180px',
+    padding: '8px 12px',
+    borderRadius: '6px',
+    border: '1px solid #cbd5e1',
+    fontSize: '0.875rem',
+  },
   binsGrid: {
     display: 'grid',
-    gridTemplateColumns: 'repeat(auto-fill, minmax(140px, 1fr))',
-    gap: '10px',
+    gridTemplateColumns: 'repeat(auto-fill, minmax(210px, 1fr))',
+    gap: '12px',
   },
   binTile: {
     backgroundColor: '#f8fafc',
-    border: '1px solid #e2e8f0',
-    borderRadius: '8px',
-    padding: '10px 12px',
+    border: '1.5px solid #e2e8f0',
+    borderRadius: '10px',
+    padding: '12px',
     cursor: 'pointer',
     transition: 'all 0.15s ease',
+    display: 'flex',
+    flexDirection: 'column',
+    gap: '6px',
+  },
+  binTileOccupied: {
+    backgroundColor: '#ffffff',
+    borderColor: '#93c5fd',
+    boxShadow: '0 1px 3px rgba(37, 99, 235, 0.07)',
+  },
+  binTileLowStock: {
+    borderColor: '#fcd34d',
   },
   binTileTop: {
     display: 'flex',
     justifyContent: 'space-between',
     alignItems: 'center',
-    marginBottom: '6px',
   },
   binTileName: {
-    fontWeight: 700,
-    fontSize: '0.9375rem',
+    fontWeight: 800,
+    fontSize: '0.95rem',
     color: '#0f172a',
+  },
+  binTileActionBtn: {
+    padding: '2px 6px',
+    backgroundColor: '#eff6ff',
+    color: '#1d4ed8',
+    border: '1px solid #bfdbfe',
+    borderRadius: '4px',
+    fontSize: '0.6875rem',
+    fontWeight: 700,
+    cursor: 'pointer',
   },
   binTilePrint: {
     background: 'none',
     border: 'none',
     cursor: 'pointer',
     padding: '2px',
-    fontSize: '0.8125rem',
+    fontSize: '0.85rem',
   },
   binTileStats: {
     display: 'flex',
     justifyContent: 'space-between',
+    fontSize: '0.75rem',
+    color: '#475569',
+    paddingBottom: '4px',
+    borderBottom: '1px dashed #e2e8f0',
+  },
+  binContentsPreview: {
+    display: 'flex',
+    flexDirection: 'column',
+    gap: '4px',
+    marginTop: '2px',
+  },
+  binPartChip: {
+    backgroundColor: '#f8fafc',
+    border: '1px solid #e2e8f0',
+    borderRadius: '6px',
+    padding: '4px 6px',
+    fontSize: '0.75rem',
+  },
+  binPartChipHeader: {
+    display: 'flex',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  binPartChipSku: {
+    fontWeight: 700,
+    color: '#0f172a',
+  },
+  binPartChipQty: {
+    fontWeight: 700,
+    color: '#1d4ed8',
+  },
+  binPartChipLot: {
+    fontFamily: 'monospace',
     fontSize: '0.6875rem',
-    color: '#64748b',
+    color: '#475569',
+    marginTop: '1px',
+  },
+  morePartsHint: {
+    fontSize: '0.6875rem',
+    color: '#2563eb',
+    fontWeight: 600,
+    textAlign: 'center',
+    marginTop: '2px',
+  },
+  emptyBinTileHint: {
+    fontSize: '0.75rem',
+    color: '#94a3b8',
+    fontStyle: 'italic',
+    padding: '6px 0',
+    textAlign: 'center',
+  },
+  customGeneratorCard: {
+    backgroundColor: '#ffffff',
+    borderRadius: '12px',
+    padding: '22px',
+    border: '2px solid #bfdbfe',
+    boxShadow: '0 2px 8px rgba(37, 99, 235, 0.06)',
+  },
+  customGenHeader: {
+    display: 'flex',
+    justifyContent: 'space-between',
+    alignItems: 'flex-start',
+    flexWrap: 'wrap',
+    gap: '12px',
+    marginBottom: '16px',
+  },
+  customGenGrid: {
+    display: 'grid',
+    gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))',
+    gap: '12px',
   },
   printStationCard: {
     backgroundColor: '#ffffff',
@@ -1002,19 +1772,20 @@ const styles: Record<string, React.CSSProperties> = {
   },
   printStationTitle: {
     margin: 0,
-    fontSize: '1.375rem',
+    fontSize: '1.25rem',
     fontWeight: 800,
     color: '#0f172a',
   },
   printStationSubtitle: {
-    margin: '4px 0 20px 0',
-    fontSize: '0.875rem',
+    margin: '4px 0 0 0',
+    fontSize: '0.85rem',
     color: '#64748b',
   },
   stationGrid: {
     display: 'grid',
-    gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))',
-    gap: '24px',
+    gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))',
+    gap: '20px',
+    marginTop: '18px',
   },
   stationCol: {
     display: 'flex',
@@ -1023,7 +1794,7 @@ const styles: Record<string, React.CSSProperties> = {
   },
   stationColTitle: {
     margin: '0 0 6px 0',
-    fontSize: '1rem',
+    fontSize: '0.95rem',
     fontWeight: 700,
     color: '#0f172a',
     borderBottom: '1px solid #e2e8f0',
@@ -1033,7 +1804,7 @@ const styles: Record<string, React.CSSProperties> = {
     display: 'flex',
     flexDirection: 'column',
     gap: '8px',
-    maxHeight: '440px',
+    maxHeight: '420px',
     overflowY: 'auto',
   },
   quickItemRow: {
@@ -1044,10 +1815,12 @@ const styles: Record<string, React.CSSProperties> = {
     backgroundColor: '#f8fafc',
     borderRadius: '8px',
     border: '1px solid #e2e8f0',
+    gap: '8px',
   },
   quickItemSub: {
     fontSize: '0.75rem',
     color: '#64748b',
+    marginTop: '2px',
   },
   quickPrintBtn: {
     padding: '6px 12px',
@@ -1058,6 +1831,7 @@ const styles: Record<string, React.CSSProperties> = {
     fontWeight: 600,
     cursor: 'pointer',
     color: '#0f172a',
+    whiteSpace: 'nowrap',
   },
   modalBackdrop: {
     position: 'fixed',
@@ -1065,7 +1839,7 @@ const styles: Record<string, React.CSSProperties> = {
     left: 0,
     right: 0,
     bottom: 0,
-    backgroundColor: 'rgba(0, 0, 0, 0.5)',
+    backgroundColor: 'rgba(15, 23, 42, 0.65)',
     display: 'flex',
     alignItems: 'center',
     justifyContent: 'center',
@@ -1074,11 +1848,18 @@ const styles: Record<string, React.CSSProperties> = {
   },
   newLocModal: {
     backgroundColor: '#ffffff',
-    borderRadius: '12px',
+    borderRadius: '14px',
     padding: '24px',
-    maxWidth: '440px',
+    maxWidth: '500px',
     width: '100%',
-    boxShadow: '0 20px 25px -5px rgba(0, 0, 0, 0.1)',
+    boxShadow: '0 20px 25px -5px rgba(0, 0, 0, 0.2)',
+  },
+  binGenBox: {
+    backgroundColor: '#eff6ff',
+    border: '1px solid #bfdbfe',
+    borderRadius: '8px',
+    padding: '12px',
+    marginBottom: '12px',
   },
   modalLabel: {
     display: 'block',
@@ -1090,7 +1871,7 @@ const styles: Record<string, React.CSSProperties> = {
   },
   modalInput: {
     width: '100%',
-    padding: '10px 12px',
+    padding: '9px 12px',
     borderRadius: '8px',
     border: '1px solid #cbd5e1',
     fontSize: '0.875rem',

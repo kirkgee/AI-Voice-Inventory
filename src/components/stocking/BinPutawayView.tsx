@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useState } from 'react';
-import { Part, update as updatePart, adjustQuantity } from '@/lib/dal/parts';
+import { Part, LotRecord, update as updatePart, adjustQuantity } from '@/lib/dal/parts';
 import { Location } from '@/lib/dal/locations';
 import { PurchaseOrder } from '@/lib/dal/purchaseOrders';
 import { calculatePartMetrics } from '@/lib/stocking/inventoryMetrics';
@@ -10,6 +10,7 @@ import {
   formatBinQRString,
   formatPartBarcodeString,
   formatPartQRString,
+  generateLotNumber,
 } from '@/lib/stocking/barcodeUtils';
 import { LabelData } from './LabelPreview';
 import PartSearchSelect from '@/components/PartSearchSelect';
@@ -47,6 +48,7 @@ export default function BinPutawayView({
   const [showPutawayDrawer, setShowPutawayDrawer] = useState(false);
   const [selectedPartToPutaway, setSelectedPartToPutaway] = useState<Part | null>(null);
   const [putawayQty, setPutawayQty] = useState<number>(1);
+  const [putawayLotNumber, setPutawayLotNumber] = useState<string>('');
   const [putawayMode, setPutawayMode] = useState<'move' | 'add'>('move');
   const [saving, setSaving] = useState(false);
   const [feedbackMsg, setFeedbackMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(
@@ -77,8 +79,10 @@ export default function BinPutawayView({
       type: 'part',
       title: part.sku || part.id,
       subtitle: part.description || 'Inventory Material',
-      barcodeValue: formatPartBarcodeString(part.sku || part.id),
-      qrValue: formatPartQRString(part.sku || part.id, part.id),
+      barcodeValue: formatPartBarcodeString(part.sku || part.id, part.lotNumber),
+      qrValue: formatPartQRString(part.sku || part.id, part.id, part.lotNumber),
+      lotNumber: part.lotNumber,
+      expirationDate: part.expirationDate,
       locationName: location.name || location.id,
       binName,
       quantity: part.quantity,
@@ -108,25 +112,79 @@ export default function BinPutawayView({
       setSaving(true);
       setFeedbackMsg(null);
 
+      const cleanLot =
+        putawayLotNumber.trim() ||
+        selectedPartToPutaway.lotNumber ||
+        generateLotNumber(selectedPartToPutaway.sku);
+
+      const addedQty = Math.max(1, putawayQty);
       const newQty =
         putawayMode === 'add'
-          ? (selectedPartToPutaway.quantity ?? 0) + Math.max(1, putawayQty)
+          ? (selectedPartToPutaway.quantity ?? 0) + addedQty
           : selectedPartToPutaway.quantity ?? 0;
+
+      const existingLots: LotRecord[] = Array.isArray(selectedPartToPutaway.lots)
+        ? [...selectedPartToPutaway.lots]
+        : [];
+
+      if (putawayMode === 'add') {
+        const idx = existingLots.findIndex(
+          (l) => l.lotNumber.toLowerCase() === cleanLot.toLowerCase()
+        );
+        if (idx >= 0) {
+          existingLots[idx] = {
+            ...existingLots[idx],
+            quantity: (existingLots[idx].quantity || 0) + addedQty,
+            locationId: location.id,
+            binName,
+          };
+        } else {
+          existingLots.unshift({
+            lotNumber: cleanLot,
+            quantity: addedQty,
+            locationId: location.id,
+            binName,
+            receivedDate: new Date().toISOString().slice(0, 10),
+            supplier: selectedPartToPutaway.supplier,
+          });
+        }
+      } else {
+        if (existingLots.length > 0) {
+          existingLots[0] = {
+            ...existingLots[0],
+            lotNumber: cleanLot,
+            locationId: location.id,
+            binName,
+          };
+        } else {
+          existingLots.push({
+            lotNumber: cleanLot,
+            quantity: newQty,
+            locationId: location.id,
+            binName,
+            receivedDate: new Date().toISOString().slice(0, 10),
+            supplier: selectedPartToPutaway.supplier,
+          });
+        }
+      }
 
       await updatePart(tenantId, selectedPartToPutaway.id, {
         locationId: location.id,
         binName: binName,
         quantity: newQty,
+        lotNumber: cleanLot,
+        lots: existingLots,
       });
 
       setFeedbackMsg({
         type: 'success',
-        text: `✓ Successfully put away ${selectedPartToPutaway.sku || 'Part'} into ${binName}!`,
+        text: `✓ Successfully put away ${selectedPartToPutaway.sku || 'Part'} (Lot: ${cleanLot}) into ${binName}!`,
       });
 
       setSelectedPartToPutaway(null);
       setShowPutawayDrawer(false);
       setPutawayQty(1);
+      setPutawayLotNumber('');
 
       if (onPutawayCompleted) {
         onPutawayCompleted();
@@ -173,10 +231,17 @@ export default function BinPutawayView({
             </button>
             <button
               type="button"
+              onClick={() => setShowQuickAddModal(true)}
+              style={styles.printBinBtn}
+            >
+              ＋ New Part & Lot Here
+            </button>
+            <button
+              type="button"
               onClick={() => setShowPutawayDrawer(!showPutawayDrawer)}
               style={styles.putawayToggleBtn}
             >
-              {showPutawayDrawer ? '✕ Cancel Putaway' : '➕ Putaway Item Here'}
+              {showPutawayDrawer ? '✕ Cancel Putaway' : '📥 Putaway Existing Part Here'}
             </button>
           </div>
         </div>
@@ -187,7 +252,7 @@ export default function BinPutawayView({
         <div style={styles.putawayDrawer}>
           <h3 style={styles.putawayDrawerTitle}>📥 Put Away Materials into Bin "{binName}"</h3>
           <p style={styles.putawayDrawerSub}>
-            Select any inventory part from the catalog to assign or stock directly into this bin.
+            Select any inventory part from the catalog to assign or stock directly into this bin with a Lot #.
           </p>
 
           <div style={styles.putawayDrawerContent}>
@@ -197,21 +262,28 @@ export default function BinPutawayView({
               <PartSearchSelect
                 parts={parts}
                 selectedPartId={selectedPartToPutaway?.id ?? null}
-                onSelect={(part) => setSelectedPartToPutaway(part.id ? part : null)}
+                onSelect={(part) => {
+                  const chosen = part.id ? part : null;
+                  setSelectedPartToPutaway(chosen);
+                  if (chosen) {
+                    setPutawayLotNumber(chosen.lotNumber || generateLotNumber(chosen.sku));
+                  }
+                }}
                 onAddNew={() => setShowQuickAddModal(true)}
-                placeholder="Search catalog by SKU or description..."
+                placeholder="Search catalog by SKU, Lot #, or description..."
               />
             </div>
 
             {selectedPartToPutaway && (
               <div style={styles.selectedPartPreview}>
                 <div>
-                  <strong>{selectedPartToPutaway.sku}</strong> - {selectedPartToPutaway.description}
+                  <strong>{selectedPartToPutaway.sku}</strong> — {selectedPartToPutaway.description}
                   <div style={styles.currentLocSmall}>
                     Currently in:{' '}
                     {selectedPartToPutaway.locationId
                       ? `${selectedPartToPutaway.locationId} / ${selectedPartToPutaway.binName || 'General'}`
                       : 'Unassigned'}
+                    {selectedPartToPutaway.lotNumber && ` • Lot: ${selectedPartToPutaway.lotNumber}`}
                   </div>
                 </div>
                 <div style={styles.currentQtySmall}>
@@ -238,41 +310,71 @@ export default function BinPutawayView({
                   ...styles.modeTabBtn,
                   ...(putawayMode === 'add' ? styles.modeTabBtnActive : {}),
                 }}
-                onClick={() => setPutawayMode('add')}
+                onClick={() => {
+                  setPutawayMode('add');
+                  if (!putawayLotNumber && selectedPartToPutaway) {
+                    setPutawayLotNumber(generateLotNumber(selectedPartToPutaway.sku));
+                  }
+                }}
               >
-                ➕ Put Away Additional Stock (+ Qty)
+                ➕ Put Away Additional Batch (+ Qty & Lot #)
               </button>
             </div>
 
-            {/* Quantity Stepper if adding stock */}
-            {putawayMode === 'add' && (
-              <div style={styles.qtyRow}>
-                <label style={styles.inputLabel}>Quantity to Add into Bin</label>
-                <div style={styles.stepperWrap}>
+            {/* Batch / Lot Number Row */}
+            <div style={styles.lotInputRow}>
+              <div style={{ flex: 1 }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '4px' }}>
+                  <label style={{ ...styles.inputLabel, marginBottom: 0 }}>Batch / Lot Number</label>
                   <button
                     type="button"
-                    style={styles.stepperBtn}
-                    onClick={() => setPutawayQty(Math.max(1, putawayQty - 1))}
+                    style={styles.autoLotBtn}
+                    onClick={() =>
+                      setPutawayLotNumber(generateLotNumber(selectedPartToPutaway?.sku))
+                    }
                   >
-                    -
-                  </button>
-                  <input
-                    type="number"
-                    min={1}
-                    value={putawayQty}
-                    onChange={(e) => setPutawayQty(Math.max(1, parseInt(e.target.value) || 1))}
-                    style={styles.stepperInput}
-                  />
-                  <button
-                    type="button"
-                    style={styles.stepperBtn}
-                    onClick={() => setPutawayQty(putawayQty + 1)}
-                  >
-                    +
+                    ⚡ Auto-Gen Lot #
                   </button>
                 </div>
+                <input
+                  type="text"
+                  value={putawayLotNumber}
+                  onChange={(e) => setPutawayLotNumber(e.target.value)}
+                  placeholder="e.g. LOT-20261020-..."
+                  style={styles.lotInput}
+                />
               </div>
-            )}
+
+              {/* Quantity Stepper if adding stock */}
+              {putawayMode === 'add' && (
+                <div style={styles.qtyRow}>
+                  <label style={styles.inputLabel}>Quantity to Add</label>
+                  <div style={styles.stepperWrap}>
+                    <button
+                      type="button"
+                      style={styles.stepperBtn}
+                      onClick={() => setPutawayQty(Math.max(1, putawayQty - 1))}
+                    >
+                      -
+                    </button>
+                    <input
+                      type="number"
+                      min={1}
+                      value={putawayQty}
+                      onChange={(e) => setPutawayQty(Math.max(1, parseInt(e.target.value) || 1))}
+                      style={styles.stepperInput}
+                    />
+                    <button
+                      type="button"
+                      style={styles.stepperBtn}
+                      onClick={() => setPutawayQty(putawayQty + 1)}
+                    >
+                      +
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
 
             <div style={styles.drawerActions}>
               <button
@@ -316,9 +418,9 @@ export default function BinPutawayView({
       {/* Parts Supposed to be in this Bin */}
       <div style={styles.binContentsSection}>
         <div style={styles.sectionHeader}>
-          <h3 style={styles.sectionTitle}>📦 Inventory Assigned to this Bin</h3>
+          <h3 style={styles.sectionTitle}>📦 Inventory & Lots Assigned to this Bin</h3>
           <span style={styles.sectionSubtitle}>
-            Parts and materials designated for shelf <strong>{binName}</strong>
+            Parts, SKUs, and batch lot numbers designated for shelf <strong>{binName}</strong>
           </span>
         </div>
 
@@ -328,7 +430,7 @@ export default function BinPutawayView({
             <div style={styles.emptyBinText}>
               <strong>This Bin is Currently Empty</strong>
               <p style={styles.emptyBinSub}>
-                No parts are assigned to this bin yet. Tap "➕ Putaway Item Here" above to stock parts in this bin.
+                No parts are assigned to this bin yet. Tap "＋ New Part & Lot Here" or "📥 Putaway Existing Part Here" above to stock parts in this bin.
               </p>
             </div>
           </div>
@@ -340,16 +442,24 @@ export default function BinPutawayView({
                 <div key={part.id} style={styles.partCard}>
                   <div style={styles.partCardTop}>
                     <div>
-                      <div style={styles.partSku}>{part.sku || 'No SKU'}</div>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                        <span style={styles.partSku}>{part.sku || 'No SKU'}</span>
+                        {part.lotNumber && (
+                          <span style={styles.lotTag}>🏷️ Lot: {part.lotNumber}</span>
+                        )}
+                        {part.lots && part.lots.length > 1 && (
+                          <span style={styles.multiLotTag}>+{part.lots.length - 1} more lots</span>
+                        )}
+                      </div>
                       <div style={styles.partDesc}>{part.description || 'No description'}</div>
                     </div>
                     <button
                       type="button"
                       onClick={() => handlePrintPartLabel(part)}
                       style={styles.printPartLabelBtn}
-                      title="Print label for this part"
+                      title="Print label for this part & lot"
                     >
-                      🖨️ Label
+                      🖨️ Print Part/Lot Label
                     </button>
                   </div>
 
@@ -370,6 +480,15 @@ export default function BinPutawayView({
                         {partMetrics.quantityOnOrder}
                       </span>
                     </div>
+
+                    {part.expirationDate && (
+                      <div style={styles.statBox}>
+                        <span style={styles.statLabel}>Exp Date</span>
+                        <span style={{ ...styles.statValue, color: '#b45309' }}>
+                          {part.expirationDate}
+                        </span>
+                      </div>
+                    )}
 
                     {/* Quick +/- Stock Adjustment */}
                     <div style={styles.quickAdjustBox}>
@@ -401,7 +520,7 @@ export default function BinPutawayView({
                       style={styles.viewPartDetailsBtn}
                       onClick={() => onSelectPart(part)}
                     >
-                      View Part Details & Full Putaway View →
+                      View Part, Lot History & Full Putaway View →
                     </button>
                   )}
                 </div>
@@ -415,6 +534,10 @@ export default function BinPutawayView({
       {showQuickAddModal && (
         <QuickAddPartModal
           tenantId={tenantId}
+          existingParts={parts}
+          locations={[location]}
+          defaultLocationId={location.id}
+          defaultBinName={binName}
           onPartCreated={(newPart: Part) => {
             setSelectedPartToPutaway(newPart);
             setShowQuickAddModal(false);
@@ -558,6 +681,7 @@ const styles: Record<string, React.CSSProperties> = {
   modeTabs: {
     display: 'flex',
     gap: '8px',
+    flexWrap: 'wrap',
   },
   modeTabBtn: {
     padding: '6px 12px',
@@ -573,6 +697,31 @@ const styles: Record<string, React.CSSProperties> = {
     color: '#ffffff',
     borderColor: '#0f172a',
   },
+  lotInputRow: {
+    display: 'flex',
+    gap: '16px',
+    flexWrap: 'wrap',
+    alignItems: 'flex-end',
+  },
+  lotInput: {
+    width: '100%',
+    padding: '8px 12px',
+    borderRadius: '6px',
+    border: '1px solid #cbd5e1',
+    fontFamily: 'monospace',
+    fontWeight: 600,
+    fontSize: '0.875rem',
+    boxSizing: 'border-box',
+  },
+  autoLotBtn: {
+    background: 'none',
+    border: 'none',
+    color: '#2563eb',
+    fontSize: '0.75rem',
+    fontWeight: 700,
+    cursor: 'pointer',
+    padding: 0,
+  },
   qtyRow: {
     display: 'flex',
     flexDirection: 'column',
@@ -584,8 +733,8 @@ const styles: Record<string, React.CSSProperties> = {
     gap: '6px',
   },
   stepperBtn: {
-    width: '32px',
-    height: '32px',
+    width: '34px',
+    height: '34px',
     borderRadius: '6px',
     border: '1px solid #cbd5e1',
     backgroundColor: '#f8fafc',
@@ -593,8 +742,8 @@ const styles: Record<string, React.CSSProperties> = {
     cursor: 'pointer',
   },
   stepperInput: {
-    width: '60px',
-    height: '32px',
+    width: '64px',
+    height: '34px',
     textAlign: 'center',
     borderRadius: '6px',
     border: '1px solid #cbd5e1',
@@ -699,22 +848,44 @@ const styles: Record<string, React.CSSProperties> = {
     justifyContent: 'space-between',
     alignItems: 'flex-start',
     marginBottom: '10px',
+    gap: '8px',
+    flexWrap: 'wrap',
   },
   partSku: {
     fontSize: '1.0625rem',
     fontWeight: 700,
     color: '#0f172a',
   },
+  lotTag: {
+    backgroundColor: '#eff6ff',
+    color: '#1e40af',
+    border: '1px solid #bfdbfe',
+    fontSize: '0.75rem',
+    fontFamily: 'monospace',
+    fontWeight: 700,
+    padding: '2px 7px',
+    borderRadius: '5px',
+  },
+  multiLotTag: {
+    backgroundColor: '#f1f5f9',
+    color: '#475569',
+    fontSize: '0.6875rem',
+    fontWeight: 600,
+    padding: '2px 6px',
+    borderRadius: '4px',
+  },
   partDesc: {
     fontSize: '0.8125rem',
     color: '#475569',
+    marginTop: '3px',
   },
   printPartLabelBtn: {
-    padding: '4px 8px',
+    padding: '5px 10px',
     backgroundColor: '#ffffff',
     border: '1px solid #cbd5e1',
     borderRadius: '6px',
     fontSize: '0.75rem',
+    fontWeight: 600,
     cursor: 'pointer',
     color: '#0f172a',
   },

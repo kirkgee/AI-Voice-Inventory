@@ -1,14 +1,17 @@
 'use client';
 
 import React, { useState } from 'react';
-import { Part, update as updatePart } from '@/lib/dal/parts';
+import { Part, LotRecord, update as updatePart } from '@/lib/dal/parts';
 import { Location, update as updateLocation } from '@/lib/dal/locations';
 import { PurchaseOrder } from '@/lib/dal/purchaseOrders';
 import { calculatePartMetrics } from '@/lib/stocking/inventoryMetrics';
 import {
   formatPartBarcodeString,
   formatPartQRString,
+  formatLotBarcodeString,
+  formatLotQRString,
   extractBinNamesFromLocation,
+  generateLotNumber,
 } from '@/lib/stocking/barcodeUtils';
 import { LabelData } from './LabelPreview';
 
@@ -17,6 +20,7 @@ interface PartPutawayViewProps {
   locations: Location[];
   purchaseOrders: PurchaseOrder[];
   tenantId: string;
+  initialLotNumber?: string;
   onPartUpdated?: (updatedPart: Part) => void;
   onPrintLabel: (data: LabelData) => void;
   onSelectBin?: (location: Location, binName: string) => void;
@@ -27,6 +31,7 @@ export default function PartPutawayView({
   locations,
   purchaseOrders,
   tenantId,
+  initialLotNumber,
   onPartUpdated,
   onPrintLabel,
   onSelectBin,
@@ -43,6 +48,10 @@ export default function PartPutawayView({
   const [customBinName, setCustomBinName] = useState('');
   const [putawayMode, setPutawayMode] = useState<'relocate' | 'add_stock'>('relocate');
   const [putawayQty, setPutawayQty] = useState<number>(1);
+  const [batchLotNumber, setBatchLotNumber] = useState<string>(
+    initialLotNumber || part.lotNumber || generateLotNumber(part.sku)
+  );
+  const [batchExpDate, setBatchExpDate] = useState<string>(part.expirationDate || '');
   const [saving, setSaving] = useState(false);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -54,14 +63,33 @@ export default function PartPutawayView({
   // Find current assigned location
   const currentAssignedLocation = locations.find((l) => l.id === part.locationId);
 
-  // Prepare label data for printing
+  // Normalize lot records for display
+  const activeLots: LotRecord[] =
+    part.lots && part.lots.length > 0
+      ? part.lots
+      : part.lotNumber
+      ? [
+          {
+            lotNumber: part.lotNumber,
+            quantity: part.quantity ?? 0,
+            locationId: part.locationId,
+            binName: part.binName,
+            expirationDate: part.expirationDate,
+            supplier: part.supplier,
+          },
+        ]
+      : [];
+
+  // Prepare label data for printing Part + Primary Lot
   const handlePrint = () => {
     const labelData: LabelData = {
       type: 'part',
       title: part.sku || part.id,
       subtitle: part.description || 'Inventory Material',
-      barcodeValue: formatPartBarcodeString(part.sku || part.id),
-      qrValue: formatPartQRString(part.sku || part.id, part.id),
+      barcodeValue: formatPartBarcodeString(part.sku || part.id, part.lotNumber),
+      qrValue: formatPartQRString(part.sku || part.id, part.id, part.lotNumber),
+      lotNumber: part.lotNumber,
+      expirationDate: part.expirationDate,
       locationName: currentAssignedLocation?.name || part.locationId,
       binName: part.binName,
       quantity: part.quantity,
@@ -69,6 +97,30 @@ export default function PartPutawayView({
       tenantId,
     };
     onPrintLabel(labelData);
+  };
+
+  // Print a specific Batch / Lot label
+  const handlePrintLotLabel = (lot: LotRecord) => {
+    const lotLoc = locations.find((l) => l.id === (lot.locationId || part.locationId));
+    const labelData: LabelData = {
+      type: 'lot',
+      title: `LOT: ${lot.lotNumber}`,
+      subtitle: `${part.sku || part.id} — ${part.description || ''}`,
+      barcodeValue: formatLotBarcodeString(lot.lotNumber),
+      qrValue: formatLotQRString(part.sku || part.id, lot.lotNumber),
+      lotNumber: lot.lotNumber,
+      expirationDate: lot.expirationDate,
+      locationName: lotLoc?.name || lot.locationId || currentAssignedLocation?.name || part.locationId,
+      binName: lot.binName || part.binName,
+      quantity: lot.quantity,
+      tenantId,
+    };
+    onPrintLabel(labelData);
+  };
+
+  // Auto-generate a fresh Lot # for incoming putaway
+  const handleGenerateFreshLot = () => {
+    setBatchLotNumber(generateLotNumber(part.sku));
   };
 
   // Execute Putaway Action
@@ -95,16 +147,80 @@ export default function PartPutawayView({
         }
       }
 
-      // Calculate new quantity
+      const cleanLot = batchLotNumber.trim() || part.lotNumber || generateLotNumber(part.sku);
+
+      // Calculate new quantity & updated lot records
       let newQuantity = part.quantity ?? 0;
+      const existingLots: LotRecord[] = Array.isArray(part.lots) ? [...part.lots] : [];
+
       if (putawayMode === 'add_stock') {
-        newQuantity += Math.max(1, putawayQty);
+        const addedQty = Math.max(1, putawayQty);
+        newQuantity += addedQty;
+
+        const existingLotIdx = existingLots.findIndex(
+          (l) => l.lotNumber.toLowerCase() === cleanLot.toLowerCase()
+        );
+        if (existingLotIdx >= 0) {
+          existingLots[existingLotIdx] = {
+            ...existingLots[existingLotIdx],
+            quantity: (existingLots[existingLotIdx].quantity || 0) + addedQty,
+            locationId: selectedLocationId,
+            binName: targetBin,
+            expirationDate: batchExpDate || existingLots[existingLotIdx].expirationDate,
+          };
+        } else {
+          existingLots.unshift({
+            lotNumber: cleanLot,
+            quantity: addedQty,
+            locationId: selectedLocationId,
+            binName: targetBin,
+            receivedDate: new Date().toISOString().slice(0, 10),
+            expirationDate: batchExpDate || undefined,
+            supplier: part.supplier,
+          });
+        }
+      } else {
+        // Relocate mode: update lot number and location on primary lot
+        if (existingLots.length > 0) {
+          const matchIdx = existingLots.findIndex(
+            (l) => l.lotNumber.toLowerCase() === cleanLot.toLowerCase()
+          );
+          if (matchIdx >= 0) {
+            existingLots[matchIdx] = {
+              ...existingLots[matchIdx],
+              locationId: selectedLocationId,
+              binName: targetBin,
+              expirationDate: batchExpDate || existingLots[matchIdx].expirationDate,
+            };
+          } else {
+            existingLots[0] = {
+              ...existingLots[0],
+              lotNumber: cleanLot,
+              locationId: selectedLocationId,
+              binName: targetBin,
+              expirationDate: batchExpDate || existingLots[0].expirationDate,
+            };
+          }
+        } else {
+          existingLots.push({
+            lotNumber: cleanLot,
+            quantity: newQuantity,
+            locationId: selectedLocationId,
+            binName: targetBin,
+            receivedDate: new Date().toISOString().slice(0, 10),
+            expirationDate: batchExpDate || undefined,
+            supplier: part.supplier,
+          });
+        }
       }
 
       const updatePayload: Partial<Part> = {
         locationId: selectedLocationId,
         binName: targetBin,
         quantity: newQuantity,
+        lotNumber: cleanLot,
+        expirationDate: batchExpDate || part.expirationDate || undefined,
+        lots: existingLots,
       };
 
       await updatePart(tenantId, part.id, updatePayload);
@@ -116,8 +232,8 @@ export default function PartPutawayView({
 
       setSuccessMsg(
         putawayMode === 'add_stock'
-          ? `✓ Added ${putawayQty} units and put away into ${targetBin}!`
-          : `✓ Part relocated to ${selectedLocation?.name || 'Location'} / ${targetBin}!`
+          ? `✓ Added ${putawayQty} units (Lot: ${cleanLot}) into ${targetBin}!`
+          : `✓ Relocated ${part.sku} (Lot: ${cleanLot}) to ${selectedLocation?.name || 'Location'} / ${targetBin}!`
       );
       setIsCreatingNewBin(false);
       setCustomBinName('');
@@ -131,13 +247,18 @@ export default function PartPutawayView({
 
   return (
     <div style={styles.container}>
-      {/* Top Banner Card: Part Identity */}
+      {/* Top Banner Card: Part Identity & Lot Info */}
       <div style={styles.partCard}>
         <div style={styles.partHeaderRow}>
           <div>
             <div style={styles.skuRow}>
               <h2 style={styles.skuTitle}>{part.sku || 'No SKU'}</h2>
               {part.type && <span style={styles.typeBadge}>{part.type}</span>}
+              {part.lotNumber && (
+                <span style={styles.lotBadge} title="Primary / Active Lot Number">
+                  🏷️ Lot: {part.lotNumber}
+                </span>
+              )}
               <span
                 style={{
                   ...styles.healthBadge,
@@ -168,7 +289,7 @@ export default function PartPutawayView({
             style={styles.printBtn}
             aria-label="Print label for this part"
           >
-            🖨️ Print Part Label
+            🖨️ Print Part & Lot Label
           </button>
         </div>
 
@@ -177,6 +298,11 @@ export default function PartPutawayView({
           {part.supplier && (
             <span style={styles.subInfoItem}>
               <strong>Supplier:</strong> {part.supplier}
+            </span>
+          )}
+          {part.expirationDate && (
+            <span style={styles.subInfoItem}>
+              <strong>Exp Date:</strong> {part.expirationDate}
             </span>
           )}
           {part.value !== undefined && (
@@ -227,13 +353,62 @@ export default function PartPutawayView({
           </div>
         </div>
 
-        {/* Net Projected Total */}
+        {/* Active Batches / Lots Count */}
         <div style={styles.metricCard}>
-          <div style={styles.metricLabel}>Total Projected</div>
-          <div style={styles.metricValueLarge}>{metrics.netAvailable}</div>
-          <div style={styles.metricSub}>In Stock + On Order</div>
+          <div style={styles.metricLabel}>Tracked Lots</div>
+          <div style={styles.metricValueLarge}>{activeLots.length}</div>
+          <div style={styles.metricSub}>
+            {part.lotNumber ? `Latest: ${part.lotNumber}` : 'No lot assigned'}
+          </div>
         </div>
       </div>
+
+      {/* Tracked Lots / Batch History Table */}
+      {activeLots.length > 0 && (
+        <div style={styles.lotsSectionCard}>
+          <div style={styles.locCardHeader}>
+            <span style={styles.locCardTitle}>🧬 Batch & Lot Traceability ({activeLots.length})</span>
+            <span style={{ fontSize: '0.75rem', color: '#64748b' }}>
+              Print individual batch labels or verify bin locations per lot
+            </span>
+          </div>
+          <div style={styles.lotsList}>
+            {activeLots.map((lot, idx) => {
+              const lotLoc = locations.find((l) => l.id === (lot.locationId || part.locationId));
+              return (
+                <div key={idx} style={styles.lotRowCard}>
+                  <div style={styles.lotRowLeft}>
+                    <span style={styles.lotMonoBadge}>{lot.lotNumber}</span>
+                    <span style={styles.lotMetaText}>
+                      Qty: <strong>{lot.quantity}</strong>
+                    </span>
+                    {(lot.binName || part.binName) && (
+                      <span style={styles.lotMetaText}>
+                        Bin: <strong>{lot.binName || part.binName}</strong> ({lotLoc?.name || 'Warehouse'})
+                      </span>
+                    )}
+                    {lot.receivedDate && (
+                      <span style={styles.lotMetaText}>Rcvd: {lot.receivedDate}</span>
+                    )}
+                    {lot.expirationDate && (
+                      <span style={{ ...styles.lotMetaText, color: '#b45309', fontWeight: 600 }}>
+                        Exp: {lot.expirationDate}
+                      </span>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    style={styles.printLotBtn}
+                    onClick={() => handlePrintLotLabel(lot)}
+                  >
+                    🏷️ Print Lot Label
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       {/* Active Purchase Orders Breakdown (if any) */}
       {metrics.activePOs.length > 0 && (
@@ -288,6 +463,11 @@ export default function PartPutawayView({
               <div style={styles.binNameBadge}>
                 Bin: <strong>{part.binName || 'General / Unnamed Bin'}</strong>
               </div>
+              {part.lotNumber && (
+                <div style={styles.binNameBadge}>
+                  Active Lot: <strong>{part.lotNumber}</strong>
+                </div>
+              )}
             </div>
           ) : (
             <div style={styles.unassignedBox}>
@@ -295,7 +475,7 @@ export default function PartPutawayView({
               <div>
                 <strong>Not Assigned to Any Bin or Location</strong>
                 <p style={styles.unassignedSub}>
-                  Use the putaway panel below to assign this part to a warehouse shelf or bin.
+                  Use the putaway panel below to assign this part and lot to a warehouse shelf or bin.
                 </p>
               </div>
             </div>
@@ -305,9 +485,9 @@ export default function PartPutawayView({
 
       {/* Putaway Execution Card */}
       <div style={styles.putawayCard}>
-        <h3 style={styles.putawayTitle}>📥 Warehouse Putaway & Re-slotting</h3>
+        <h3 style={styles.putawayTitle}>📥 Warehouse Putaway, Lot Assignment & Re-slotting</h3>
         <p style={styles.putawayDesc}>
-          Assign, relocate, or put away additional inventory stock into a designated warehouse bin.
+          Assign or relocate stock into a designated warehouse bin, and record or auto-generate a Batch / Lot Number.
         </p>
 
         {/* Mode Selector */}
@@ -320,17 +500,22 @@ export default function PartPutawayView({
               ...(putawayMode === 'relocate' ? styles.modeTabBtnActive : {}),
             }}
           >
-            🔄 Relocate / Change Bin
+            🔄 Relocate / Update Bin & Lot
           </button>
           <button
             type="button"
-            onClick={() => setPutawayMode('add_stock')}
+            onClick={() => {
+              setPutawayMode('add_stock');
+              if (!batchLotNumber) {
+                setBatchLotNumber(generateLotNumber(part.sku));
+              }
+            }}
             style={{
               ...styles.modeTabBtn,
               ...(putawayMode === 'add_stock' ? styles.modeTabBtnActive : {}),
             }}
           >
-            ➕ Putaway & Add Stock (+ Qty)
+            ➕ Receive & Putaway New Batch (+ Qty & Lot #)
           </button>
         </div>
 
@@ -390,6 +575,38 @@ export default function PartPutawayView({
                 ))}
               </select>
             )}
+          </div>
+
+          {/* Batch / Lot Number Input with Auto-Generator */}
+          <div style={styles.formGroup}>
+            <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+              <label style={styles.formLabel}>Batch / Lot Number</label>
+              <button
+                type="button"
+                style={styles.toggleNewBinBtn}
+                onClick={handleGenerateFreshLot}
+              >
+                ⚡ Auto-Gen Lot #
+              </button>
+            </div>
+            <input
+              type="text"
+              value={batchLotNumber}
+              onChange={(e) => setBatchLotNumber(e.target.value)}
+              placeholder="e.g. LOT-20261020-..."
+              style={{ ...styles.textInput, fontFamily: 'monospace', fontWeight: 600 }}
+            />
+          </div>
+
+          {/* Batch Expiration Date */}
+          <div style={styles.formGroup}>
+            <label style={styles.formLabel}>Batch Exp / Retest Date (Optional)</label>
+            <input
+              type="date"
+              value={batchExpDate}
+              onChange={(e) => setBatchExpDate(e.target.value)}
+              style={styles.textInput}
+            />
           </div>
 
           {/* Additional Stock Quantity if add_stock mode */}
@@ -461,8 +678,8 @@ export default function PartPutawayView({
             {saving
               ? 'Saving Putaway...'
               : putawayMode === 'add_stock'
-              ? `Confirm Putaway (+${putawayQty} Units)`
-              : 'Confirm Location / Bin Assignment'}
+              ? `Confirm Putaway (+${putawayQty} Units • Lot ${batchLotNumber || 'Auto'})`
+              : 'Confirm Location, Bin & Lot Assignment'}
           </button>
         </div>
       </div>
@@ -511,6 +728,16 @@ const styles: Record<string, React.CSSProperties> = {
     padding: '3px 8px',
     borderRadius: '6px',
     textTransform: 'uppercase',
+  },
+  lotBadge: {
+    backgroundColor: '#eff6ff',
+    color: '#1d4ed8',
+    border: '1px solid #bfdbfe',
+    fontSize: '0.75rem',
+    fontWeight: 700,
+    fontFamily: 'monospace',
+    padding: '3px 8px',
+    borderRadius: '6px',
   },
   healthBadge: {
     fontSize: '0.75rem',
@@ -608,6 +835,58 @@ const styles: Record<string, React.CSSProperties> = {
     fontSize: '0.75rem',
     color: '#64748b',
   },
+  lotsSectionCard: {
+    backgroundColor: '#ffffff',
+    borderRadius: '12px',
+    padding: '18px',
+    border: '1px solid #e2e8f0',
+  },
+  lotsList: {
+    display: 'flex',
+    flexDirection: 'column',
+    gap: '8px',
+  },
+  lotRowCard: {
+    display: 'flex',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: '10px',
+    padding: '10px 12px',
+    backgroundColor: '#f8fafc',
+    borderRadius: '8px',
+    border: '1px solid #e2e8f0',
+  },
+  lotRowLeft: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: '12px',
+    flexWrap: 'wrap',
+  },
+  lotMonoBadge: {
+    fontFamily: 'monospace',
+    fontWeight: 700,
+    fontSize: '0.8125rem',
+    backgroundColor: '#eff6ff',
+    color: '#1e40af',
+    padding: '3px 8px',
+    borderRadius: '6px',
+    border: '1px solid #bfdbfe',
+  },
+  lotMetaText: {
+    fontSize: '0.8125rem',
+    color: '#334155',
+  },
+  printLotBtn: {
+    padding: '5px 10px',
+    backgroundColor: '#ffffff',
+    border: '1px solid #cbd5e1',
+    borderRadius: '6px',
+    fontSize: '0.75rem',
+    fontWeight: 600,
+    cursor: 'pointer',
+    color: '#0f172a',
+  },
   poBreakdownBox: {
     backgroundColor: '#eff6ff',
     border: '1px solid #bfdbfe',
@@ -664,6 +943,8 @@ const styles: Record<string, React.CSSProperties> = {
     justifyContent: 'space-between',
     alignItems: 'center',
     marginBottom: '12px',
+    flexWrap: 'wrap',
+    gap: '8px',
   },
   locCardTitle: {
     fontSize: '0.875rem',

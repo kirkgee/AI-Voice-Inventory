@@ -4,7 +4,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import JsBarcode from 'jsbarcode';
 import QRCode from 'qrcode';
 
-export type LabelType = 'part' | 'bin' | 'location';
+export type LabelType = 'part' | 'lot' | 'bin' | 'location';
 export type LabelSize = 'compact' | 'standard' | 'large';
 export type BarcodeMode = 'both' | 'barcode' | 'qr';
 
@@ -14,6 +14,8 @@ export interface LabelData {
   subtitle?: string;       // e.g. Description "10k Ohm Chip Resistor 0805" or "Row 2, Shelf 4"
   barcodeValue: string;    // Raw string for 1D barcode (e.g. "RES-10K" or "BIN-A-102")
   qrValue: string;         // Raw string for QR (e.g. "PART:RES-10K" or "BIN:loc-1:A-102")
+  lotNumber?: string;      // Batch / Lot tracking number
+  expirationDate?: string; // Optional batch expiration date
   locationName?: string;
   binName?: string;
   quantity?: number;
@@ -96,7 +98,13 @@ export default function LabelPreview({
       {/* Top Header Badge & Tag */}
       <div style={styles.headerRow}>
         <span style={styles.typeBadge}>
-          {data.type === 'part' ? 'PART / MATERIAL' : data.type === 'bin' ? 'WAREHOUSE BIN' : 'STORAGE LOCATION'}
+          {data.type === 'part'
+            ? 'PART / MATERIAL'
+            : data.type === 'lot'
+            ? 'BATCH / LOT LABEL'
+            : data.type === 'bin'
+            ? 'WAREHOUSE BIN'
+            : 'STORAGE LOCATION'}
         </span>
         {data.tenantId && <span style={styles.tenantTag}>{data.tenantId}</span>}
       </div>
@@ -107,9 +115,24 @@ export default function LabelPreview({
         {data.subtitle && <div style={styles.subtitle}>{data.subtitle}</div>}
       </div>
 
-      {/* Location / Bin Context Info if applicable */}
-      {(data.locationName || data.binName || data.parLevel !== undefined) && (
+      {/* Location / Bin / Lot Context Info if applicable */}
+      {(data.lotNumber ||
+        data.expirationDate ||
+        data.locationName ||
+        data.binName ||
+        data.parLevel !== undefined ||
+        data.quantity !== undefined) && (
         <div style={styles.metadataRow}>
+          {data.lotNumber && (
+            <span style={{ ...styles.metaItem, fontWeight: 700, color: '#0f172a' }}>
+              <strong>Lot #:</strong> {data.lotNumber}
+            </span>
+          )}
+          {data.expirationDate && (
+            <span style={styles.metaItem}>
+              <strong>Exp:</strong> {data.expirationDate}
+            </span>
+          )}
           {data.locationName && (
             <span style={styles.metaItem}>
               <strong>Loc:</strong> {data.locationName}

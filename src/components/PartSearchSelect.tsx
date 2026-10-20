@@ -35,6 +35,8 @@ export default function PartSearchSelect({
         const lower = searchText.toLowerCase();
         return (
           (p.sku?.toLowerCase().includes(lower)) ||
+          (p.lotNumber?.toLowerCase().includes(lower)) ||
+          (p.lots?.some(l => l.lotNumber?.toLowerCase().includes(lower))) ||
           (p.description?.toLowerCase().includes(lower))
         );
       })
@@ -178,7 +180,13 @@ export default function PartSearchSelect({
                 onMouseEnter={() => setHighlightIndex(index)}
               >
                 <span style={styles.optionSku}>{part.sku || 'No SKU'}</span>
+                {part.lotNumber && (
+                  <span style={styles.optionLot}>Lot: {part.lotNumber}</span>
+                )}
                 <span style={styles.optionDesc}>{part.description || 'No description'}</span>
+                {part.binName && (
+                  <span style={styles.optionSupplier}>Bin: {part.binName}</span>
+                )}
                 {part.supplier && (
                   <span style={styles.optionSupplier}>{part.supplier}</span>
                 )}
@@ -293,6 +301,15 @@ const styles: Record<string, React.CSSProperties> = {
     fontWeight: 600,
     color: '#1f2937',
     minWidth: '80px',
+    flexShrink: 0,
+  },
+  optionLot: {
+    backgroundColor: '#f1f5f9',
+    color: '#475569',
+    fontSize: '0.6875rem',
+    fontFamily: 'monospace',
+    padding: '2px 6px',
+    borderRadius: '4px',
     flexShrink: 0,
   },
   optionDesc: {

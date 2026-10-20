@@ -15,6 +15,7 @@ import QuickAddPartModal from './QuickAddPartModal';
 export interface POLineItem {
   partId: string;
   sku: string;
+  lotNumber?: string;
   description: string;
   quantity: number;
   unitPrice: number;
@@ -130,6 +131,7 @@ export default function PurchaseOrderForm({
         ...next[index],
         partId: part.id,
         sku: part.sku || '',
+        lotNumber: next[index].lotNumber || part.lotNumber || '',
         description: part.description || '',
         unitPrice: next[index].unitPrice || part.value || 0,
       };
@@ -405,6 +407,7 @@ export default function PurchaseOrderForm({
       {showAddPartModal && (
         <QuickAddPartModal
           tenantId={tenantId}
+          existingParts={parts}
           onPartCreated={handlePartCreated}
           onClose={handleCloseModal}
           defaultSupplier={form.supplier}

@@ -5,10 +5,10 @@ import SyncStatusIndicator from '@/components/SyncStatusIndicator';
 import PurchaseOrderForm from '@/components/PurchaseOrderForm';
 import RepairExecutionHub from '@/components/repair/RepairExecutionHub';
 import WarehouseStockingHub from '@/components/stocking/WarehouseStockingHub';
+import AuthModal, { useAuthSession } from '@/components/AuthModal';
 import { APP_VERSION } from '@/version';
 
-// TODO: Replace with real tenant ID from auth context
-const TENANT_ID = process.env.NEXT_PUBLIC_TENANT_ID || 'demo-tenant';
+const DEFAULT_TENANT_ID = process.env.NEXT_PUBLIC_TENANT_ID || 'demo-tenant';
 
 type AppSection = 'repairs' | 'purchase_orders' | 'stocking_putaway';
 
@@ -16,6 +16,16 @@ export default function Home() {
   const [activeSection, setActiveSection] = useState<AppSection>('stocking_putaway');
   const [showPOForm, setShowPOForm] = useState(false);
   const [lastSavedPOId, setLastSavedPOId] = useState<string | null>(null);
+  const [showAuthModal, setShowAuthModal] = useState(false);
+
+  const {
+    user,
+    isDemoMode,
+    setIsDemoMode,
+    tenantId,
+    setTenantId,
+    role,
+  } = useAuthSession(DEFAULT_TENANT_ID);
 
   function handlePOSaved(poId: string) {
     setLastSavedPOId(poId);
@@ -34,10 +44,34 @@ export default function Home() {
             </span>
           </div>
           <p style={styles.subtitle}>
-            Offline-first inventory management, multi-model repair execution & warehouse stocking
+            Offline-first inventory management, lot/batch traceability, storage map & repair execution
           </p>
         </div>
-        <SyncStatusIndicator />
+
+        {/* Account / Sign In & Tenant Status Bar */}
+        <div style={styles.headerRight}>
+          <div style={styles.tenantPill} onClick={() => setShowAuthModal(true)}>
+            <span style={{ color: '#64748b' }}>Tenant:</span>{' '}
+            <strong>{tenantId}</strong>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setShowAuthModal(true)}
+            style={user ? styles.accountBtnSignedIn : styles.accountBtnSignIn}
+          >
+            {user ? (
+              <>
+                <span style={styles.onlineDot} />
+                <span>{user.email || 'Account'}</span>
+              </>
+            ) : (
+              <>🔐 Sign In / Account</>
+            )}
+          </button>
+
+          <SyncStatusIndicator />
+        </div>
       </header>
 
       {/* Top Primary Navigation */}
@@ -50,7 +84,7 @@ export default function Home() {
             ...(activeSection === 'stocking_putaway' ? styles.navBtnActive : {}),
           }}
         >
-          📥 Warehouse Stocking & Putaway
+          📥 Warehouse Stocking, Map & Lot Labels
         </button>
         <button
           type="button"
@@ -76,9 +110,9 @@ export default function Home() {
 
       {/* Main Content Area */}
       {activeSection === 'stocking_putaway' ? (
-        <WarehouseStockingHub tenantId={TENANT_ID} />
+        <WarehouseStockingHub tenantId={tenantId} />
       ) : activeSection === 'repairs' ? (
-        <RepairExecutionHub tenantId={TENANT_ID} />
+        <RepairExecutionHub tenantId={tenantId} />
       ) : (
         <div style={{ marginTop: '24px' }}>
           {!showPOForm ? (
@@ -98,13 +132,22 @@ export default function Home() {
             </>
           ) : (
             <PurchaseOrderForm
-              tenantId={TENANT_ID}
+              tenantId={tenantId}
               onSaved={handlePOSaved}
               onCancel={() => setShowPOForm(false)}
             />
           )}
         </div>
       )}
+
+      {/* Authentication & Workspace Modal */}
+      <AuthModal
+        isOpen={showAuthModal}
+        onClose={() => setShowAuthModal(false)}
+        session={{ user, isDemoMode, tenantId, role }}
+        onSwitchTenant={(newTenant) => setTenantId(newTenant)}
+        onToggleDemoMode={(demo) => setIsDemoMode(demo)}
+      />
     </main>
   );
 }
@@ -130,6 +173,54 @@ const styles: Record<string, React.CSSProperties> = {
     gap: '16px',
     paddingBottom: '16px',
     borderBottom: '1px solid #e2e8f0',
+  },
+  headerRight: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: '10px',
+    flexWrap: 'wrap',
+  },
+  tenantPill: {
+    padding: '7px 12px',
+    backgroundColor: '#ffffff',
+    border: '1px solid #cbd5e1',
+    borderRadius: '8px',
+    fontSize: '0.8125rem',
+    color: '#0f172a',
+    cursor: 'pointer',
+  },
+  accountBtnSignIn: {
+    padding: '8px 16px',
+    backgroundColor: '#0f172a',
+    color: '#ffffff',
+    border: 'none',
+    borderRadius: '8px',
+    fontSize: '0.85rem',
+    fontWeight: 700,
+    cursor: 'pointer',
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: '6px',
+  },
+  accountBtnSignedIn: {
+    padding: '8px 14px',
+    backgroundColor: '#ffffff',
+    color: '#0f172a',
+    border: '1.5px solid #cbd5e1',
+    borderRadius: '8px',
+    fontSize: '0.85rem',
+    fontWeight: 600,
+    cursor: 'pointer',
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: '8px',
+  },
+  onlineDot: {
+    width: '8px',
+    height: '8px',
+    borderRadius: '50%',
+    backgroundColor: '#22c55e',
+    display: 'inline-block',
   },
   titleRow: {
     display: 'flex',

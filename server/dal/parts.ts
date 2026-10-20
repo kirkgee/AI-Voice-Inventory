@@ -2,16 +2,33 @@ import { getDb } from '../firebaseAdmin';
 import { logAuditAction, extractUserFromHeaders } from '../services/auditService';
 import { DalResult, handleDalError, sanitizeDoc as sanitizeDocument } from './utils';
 
+export interface LotRecord {
+  lotNumber: string;
+  quantity: number;
+  locationId?: string;
+  binName?: string;
+  receivedDate?: string;
+  expirationDate?: string;
+  supplier?: string;
+  poId?: string;
+  notes?: string;
+}
+
 export interface Part {
   id: string;
   tenantId: string;
   sku?: string;
+  lotNumber?: string;
+  expirationDate?: string;
+  lots?: LotRecord[];
   description?: string;
   supplier?: string;
   type?: string;
   quantity?: number;
   parLevel?: number;
   value?: number;
+  locationId?: string;
+  binName?: string;
   [key: string]: any;
 }
 
@@ -121,6 +138,8 @@ export async function search(tenantId: string, query: string): Promise<DalResult
     const lowerQuery = query.toLowerCase();
     const data = snapshot.docs.map((doc: any) => sanitizeDocument(doc) as Part).filter((part: Part) => {
       return (part.sku?.toLowerCase().includes(lowerQuery)) ||
+             (part.lotNumber?.toLowerCase().includes(lowerQuery)) ||
+             (part.lots?.some(l => l.lotNumber?.toLowerCase().includes(lowerQuery))) ||
              (part.description?.toLowerCase().includes(lowerQuery)) ||
              (part.supplier?.toLowerCase().includes(lowerQuery));
     });

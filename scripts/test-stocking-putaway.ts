@@ -1,16 +1,21 @@
 /**
- * Comprehensive verification script for the Warehouse Stocking & Putaway System
+ * Comprehensive verification script for the Warehouse Stocking, Lot Tracking & Putaway System
  */
 
 import {
   formatPartBarcodeString,
   formatPartQRString,
+  formatLotBarcodeString,
+  formatLotQRString,
   formatBinBarcodeString,
   formatBinQRString,
   formatLocationBarcodeString,
   formatLocationQRString,
   extractBinNamesFromLocation,
   resolveScanCode,
+  generatePartNumber,
+  generateLotNumber,
+  generateBinSequence,
 } from '../src/lib/stocking/barcodeUtils';
 import { calculatePartMetrics } from '../src/lib/stocking/inventoryMetrics';
 import { Part } from '../src/lib/dal/parts';
@@ -26,11 +31,23 @@ function assert(condition: boolean, msg: string) {
 }
 
 async function runTests() {
-  console.log('\n--- 1. Testing Barcode & QR Code String Formatters ---');
+  console.log('\n--- 1. Testing Barcode, QR Code & Lot String Formatters ---');
 
   const partSku = 'RES-10K-0805';
   assert(formatPartBarcodeString(partSku) === 'RES-10K-0805', 'Part barcode string formats cleanly');
   assert(formatPartQRString(partSku) === 'PART:RES-10K-0805', 'Part QR string prepends PART prefix');
+  assert(
+    formatPartQRString(partSku, 'id-1', 'LOT-20261020-A1') === 'PART:RES-10K-0805:LOT:LOT-20261020-A1',
+    'Part QR string encodes both SKU and Lot Number'
+  );
+  assert(
+    formatLotBarcodeString('LOT-20261020-A1') === 'LOT-20261020-A1',
+    'Lot barcode string preserves LOT- prefix'
+  );
+  assert(
+    formatLotQRString(partSku, 'LOT-20261020-A1') === 'LOT:LOT-20261020-A1:PART:RES-10K-0805',
+    'Lot QR string encodes LOT and PART'
+  );
 
   const binName = 'A-102';
   assert(formatBinBarcodeString(binName) === 'BIN-A-102', 'Bin barcode replaces special characters with dashes');
@@ -39,6 +56,17 @@ async function runTests() {
   const locId = 'loc-main';
   assert(formatLocationBarcodeString(locId) === 'LOC-loc-main', 'Location barcode format clean');
   assert(formatLocationQRString(locId) === 'LOC:loc-main', 'Location QR string format clean');
+
+  console.log('\n--- 1b. Testing Auto-Generators for Part #, Lot # & Bin Sequences ---');
+
+  const autoSku1 = generatePartNumber('ELEC', []);
+  assert(autoSku1 === 'ELE-1001', `Expected ELE-1001, got ${autoSku1}`);
+
+  const autoLot1 = generateLotNumber('ELE-1001', new Date('2026-10-20T12:00:00Z'));
+  assert(autoLot1.startsWith('LOT-20261020-ELE1-'), `Lot number starts with LOT-20261020-ELE1-, got ${autoLot1}`);
+
+  const autoBins = generateBinSequence('C', 2, 4);
+  assert(autoBins.length === 4 && autoBins[0] === 'C-201' && autoBins[3] === 'C-204', 'Generated bin sequence C-201..C-204');
 
   console.log('\n--- 2. Testing Location Bin Name Extraction ---');
 
@@ -55,13 +83,28 @@ async function runTests() {
   assert(binNames.includes('Bin A-2'), 'Includes string bin A-2');
   assert(binNames.includes('Bin B-1'), 'Includes object bin B-1');
 
-  console.log('\n--- 3. Testing Barcode & QR Resolution Engine ---');
+  console.log('\n--- 3. Testing Barcode, QR & Lot Resolution Engine ---');
 
   const mockParts: Part[] = [
     {
       id: 'part-001',
       tenantId: 'test-tenant',
       sku: 'CAP-100UF-50V',
+      lotNumber: 'LOT-20261001-CAP1-AAA',
+      lots: [
+        {
+          lotNumber: 'LOT-20261001-CAP1-AAA',
+          quantity: 30,
+          locationId: 'loc-1',
+          binName: 'Bin A-1',
+        },
+        {
+          lotNumber: 'LOT-20261015-CAP1-BBB',
+          quantity: 15,
+          locationId: 'loc-1',
+          binName: 'Bin A-1',
+        },
+      ],
       description: '100uF 50V Electrolytic Capacitor',
       quantity: 45,
       parLevel: 20,
@@ -72,6 +115,7 @@ async function runTests() {
       id: 'part-002',
       tenantId: 'test-tenant',
       sku: 'MCU-STM32F4',
+      lotNumber: 'LOT-20261010-MCU1-XYZ',
       description: 'STM32F4 Cortex-M4 Microcontroller',
       quantity: 5,
       parLevel: 25,
@@ -103,10 +147,23 @@ async function runTests() {
   assert(res1.type === 'part', 'Resolved plain SKU as part');
   assert(res1.matchedPart?.id === 'part-001', 'Matched correct part by SKU');
 
-  // Test scan: Part QR with PART: prefix
-  const res2 = resolveScanCode('PART:MCU-STM32F4', mockParts, mockLocations);
-  assert(res2.type === 'part', 'Resolved PART: prefixed scan as part');
+  // Test scan: Part QR with PART: prefix and LOT:
+  const res2 = resolveScanCode('PART:MCU-STM32F4:LOT:LOT-20261010-MCU1-XYZ', mockParts, mockLocations);
+  assert(res2.type === 'part', 'Resolved PART:...:LOT:... prefixed scan as part');
   assert(res2.matchedPart?.id === 'part-002', 'Matched correct part MCU-STM32F4');
+  assert(res2.matchedLotNumber === 'LOT-20261010-MCU1-XYZ', 'Extracted scanned lot number');
+
+  // Test scan: Secondary Lot QR code (LOT:<lot>:PART:<sku>)
+  const resLot = resolveScanCode('LOT:LOT-20261015-CAP1-BBB:PART:CAP-100UF-50V', mockParts, mockLocations);
+  assert(resLot.type === 'part', 'Resolved LOT: QR scan as part');
+  assert(resLot.matchedPart?.id === 'part-001', 'Matched part-001 from secondary lot');
+  assert(resLot.matchedLotNumber === 'LOT-20261015-CAP1-BBB', 'Matched secondary lot number');
+  assert(resLot.matchedLotRecord?.quantity === 15, 'Matched secondary lot record quantity (15)');
+
+  // Test scan: Direct 1D Lot Barcode scan
+  const resLotDirect = resolveScanCode('LOT-20261015-CAP1-BBB', mockParts, mockLocations);
+  assert(resLotDirect.type === 'part', 'Resolved direct 1D Lot Barcode scan');
+  assert(resLotDirect.matchedPart?.id === 'part-001', 'Matched part-001 from 1D Lot Barcode');
 
   // Test scan: Exact Bin name
   const res3 = resolveScanCode('Bin A-1', mockParts, mockLocations);
@@ -216,14 +273,24 @@ async function runTests() {
 
   console.log('\n--- 5. Testing Putaway Logic & Association Updates ---');
 
-  // Simulate putaway update: move part-003 into sampleLoc Bin A-1
+  // Simulate putaway update: move part-003 into sampleLoc Bin A-1 with a new Lot Number
   const putawayTargetLoc = sampleLoc.id;
   const putawayTargetBin = 'Bin A-1';
+  const generatedBatchLot = generateLotNumber(mockParts[2].sku);
   const updatedPart3: Part = {
     ...mockParts[2],
     locationId: putawayTargetLoc,
     binName: putawayTargetBin,
     quantity: 25, // added stock
+    lotNumber: generatedBatchLot,
+    lots: [
+      {
+        lotNumber: generatedBatchLot,
+        quantity: 25,
+        locationId: putawayTargetLoc,
+        binName: putawayTargetBin,
+      },
+    ],
   };
 
   const updatedPartsList = [mockParts[0], mockParts[1], updatedPart3];
@@ -234,7 +301,11 @@ async function runTests() {
     'Bin A-1 now contains part-003'
   );
 
-  console.log('\n🎉 ALL STOCKING & PUTAWAY TESTS PASSED SUCCESSFULLY!\n');
+  // Verify scanning the newly assigned lot number resolves part-003
+  const scanNewLot = resolveScanCode(generatedBatchLot, updatedPartsList, mockLocations);
+  assert(scanNewLot.type === 'part' && scanNewLot.matchedPart?.id === 'part-003', 'Newly putaway lot number scans and resolves to part-003');
+
+  console.log('\n🎉 ALL STOCKING, LOT TRACEABILITY & PUTAWAY TESTS PASSED SUCCESSFULLY!\n');
 }
 
 runTests().catch((err) => {
