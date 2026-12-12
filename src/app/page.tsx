@@ -14,6 +14,8 @@ type AppSection = 'repairs' | 'purchase_orders' | 'stocking_putaway';
 
 export default function Home() {
   const [activeSection, setActiveSection] = useState<AppSection>('stocking_putaway');
+  const [poInitialTab, setPoInitialTab] = useState<'purchase_orders' | 'invoice_intake' | 'non_po_log' | 'suppliers'>('purchase_orders');
+  const [poFocusEventId, setPoFocusEventId] = useState<string | null>(null);
   const [showAuthModal, setShowAuthModal] = useState(false);
 
   const {
@@ -25,19 +27,25 @@ export default function Home() {
     role,
   } = useAuthSession(DEFAULT_TENANT_ID);
 
+  const handleOpenNonPOLog = (eventId?: string) => {
+    setPoInitialTab('non_po_log');
+    setPoFocusEventId(eventId || null);
+    setActiveSection('purchase_orders');
+  };
+
   return (
     <main style={styles.main}>
       {/* App Header & Navigation */}
       <header style={styles.header}>
         <div>
           <div style={styles.titleRow}>
-            <h1 style={styles.title}>AI Voice Inventory & Service Suite</h1>
+            <h1 style={styles.title}>AI Voice Inventory &amp; Service Suite</h1>
             <span style={styles.versionBadge} title={`App Version ${APP_VERSION}`}>
               v{APP_VERSION}
             </span>
           </div>
           <p style={styles.subtitle}>
-            Offline-first inventory management, lot/batch traceability, storage map & repair execution
+            Offline-first receiving, inventory management, lot/batch traceability, storage map &amp; repair execution
           </p>
         </div>
 
@@ -63,7 +71,7 @@ export default function Home() {
             )}
           </button>
 
-          <SyncStatusIndicator />
+          <SyncStatusIndicator compact />
         </div>
       </header>
 
@@ -77,7 +85,21 @@ export default function Home() {
             ...(activeSection === 'stocking_putaway' ? styles.navBtnActive : {}),
           }}
         >
-          📥 Warehouse Stocking, Map & Lot Labels
+          📥 Receiving &amp; Stocking
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            setPoInitialTab('purchase_orders');
+            setPoFocusEventId(null);
+            setActiveSection('purchase_orders');
+          }}
+          style={{
+            ...styles.navBtn,
+            ...(activeSection === 'purchase_orders' ? styles.navBtnActive : {}),
+          }}
+        >
+          📦 Purchase Orders &amp; Suppliers
         </button>
         <button
           type="button"
@@ -87,29 +109,25 @@ export default function Home() {
             ...(activeSection === 'repairs' ? styles.navBtnActive : {}),
           }}
         >
-          🛠️ Service & Repair Execution
-        </button>
-        <button
-          type="button"
-          onClick={() => setActiveSection('purchase_orders')}
-          style={{
-            ...styles.navBtn,
-            ...(activeSection === 'purchase_orders' ? styles.navBtnActive : {}),
-          }}
-        >
-          📦 Purchase Orders & Inbound
+          🛠️ Service &amp; Repair
         </button>
       </nav>
 
       {/* Main Content Area */}
       {activeSection === 'stocking_putaway' ? (
-        <WarehouseStockingHub tenantId={tenantId} />
+        <WarehouseStockingHub
+          tenantId={tenantId}
+          currentUserEmail={user?.email ?? undefined}
+          onOpenNonPOLog={handleOpenNonPOLog}
+        />
       ) : activeSection === 'repairs' ? (
         <RepairExecutionHub tenantId={tenantId} />
       ) : (
         <PurchaseOrdersHub
           tenantId={tenantId}
           currentUserEmail={user?.email ?? undefined}
+          initialTab={poInitialTab}
+          initialEventId={poFocusEventId}
         />
       )}
 
@@ -127,14 +145,17 @@ export default function Home() {
 
 const styles: Record<string, React.CSSProperties> = {
   main: {
-    padding: '16px',
+    paddingTop: 'calc(16px + env(safe-area-inset-top, 0px))',
+    paddingBottom: 'calc(56px + env(safe-area-inset-bottom, 0px))',
+    paddingLeft: 'max(14px, env(safe-area-inset-left, 0px))',
+    paddingRight: 'max(14px, env(safe-area-inset-right, 0px))',
     maxWidth: '1360px',
     margin: '0 auto',
     fontFamily:
       '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif',
     color: '#0f172a',
     backgroundColor: '#f8fafc',
-    minHeight: '100vh',
+    minHeight: '100dvh',
     boxSizing: 'border-box',
   },
   header: {
@@ -228,18 +249,18 @@ const styles: Record<string, React.CSSProperties> = {
   },
   navBar: {
     display: 'flex',
+    flexWrap: 'wrap',
     gap: '6px',
     backgroundColor: '#e2e8f0',
     padding: '4px',
     borderRadius: '10px',
-    width: 'fit-content',
+    width: '100%',
     maxWidth: '100%',
-    overflowX: 'auto',
     marginBottom: '16px',
-    WebkitOverflowScrolling: 'touch',
   },
   navBtn: {
-    padding: '10px 16px',
+    flex: '1 1 160px',
+    padding: '10px 14px',
     borderRadius: '8px',
     border: 'none',
     backgroundColor: 'transparent',
@@ -248,7 +269,7 @@ const styles: Record<string, React.CSSProperties> = {
     fontWeight: 600,
     cursor: 'pointer',
     transition: 'all 0.15s ease',
-    whiteSpace: 'nowrap',
+    textAlign: 'center',
   },
   navBtnActive: {
     backgroundColor: '#ffffff',

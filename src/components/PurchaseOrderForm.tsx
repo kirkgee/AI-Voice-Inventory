@@ -470,7 +470,7 @@ const styles: Record<string, React.CSSProperties> = {
   container: {
     maxWidth: '960px',
     margin: '0 auto',
-    padding: '24px',
+    padding: '12px 4px 24px',
     fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
   },
   heading: {
@@ -509,17 +509,18 @@ const styles: Record<string, React.CSSProperties> = {
   },
   row: {
     display: 'flex',
+    flexWrap: 'wrap',
     gap: '14px',
     marginBottom: '14px',
   },
   fieldHalf: {
-    flex: 2,
+    flex: '2 1 220px',
     display: 'flex',
     flexDirection: 'column',
     gap: '4px',
   },
   fieldQuarter: {
-    flex: 1,
+    flex: '1 1 140px',
     display: 'flex',
     flexDirection: 'column',
     gap: '4px',

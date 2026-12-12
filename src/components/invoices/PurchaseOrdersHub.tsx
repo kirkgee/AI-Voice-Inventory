@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { PurchaseOrder } from '@/lib/dal/purchaseOrders';
 import { Part } from '@/lib/dal/parts';
 import { Partner, create as createPartner } from '@/lib/dal/partners';
@@ -10,12 +10,14 @@ import { InventoryReceiptEvent } from '@/types/invoiceIngestion';
 import PurchaseOrderForm from '@/components/PurchaseOrderForm';
 import InvoiceIngestionPanel from './InvoiceIngestionPanel';
 
+export type HubTab = 'purchase_orders' | 'invoice_intake' | 'non_po_log' | 'suppliers';
+
 export interface PurchaseOrdersHubProps {
   tenantId: string;
   currentUserEmail?: string;
+  initialTab?: HubTab;
+  initialEventId?: string | null;
 }
-
-type HubTab = 'purchase_orders' | 'invoice_intake' | 'non_po_log' | 'suppliers';
 
 function formatEventDate(val: any): string {
   if (!val) return '—';
@@ -33,8 +35,14 @@ function formatEventDate(val: any): string {
 export default function PurchaseOrdersHub({
   tenantId,
   currentUserEmail,
+  initialTab = 'purchase_orders',
+  initialEventId = null,
 }: PurchaseOrdersHubProps) {
-  const [activeTab, setActiveTab] = useState<HubTab>('purchase_orders');
+  const [activeTab, setActiveTab] = useState<HubTab>(initialTab);
+
+  useEffect(() => {
+    setActiveTab(initialTab);
+  }, [initialTab]);
 
   // PO Form state
   const [showPOForm, setShowPOForm] = useState(false);
@@ -93,6 +101,15 @@ export default function PurchaseOrdersHub({
         )
       );
   }, [rawEvents]);
+
+  useEffect(() => {
+    if (initialEventId && nonPOEvents.length > 0) {
+      const match = nonPOEvents.find(ev => ev.id === initialEventId);
+      if (match) {
+        setSelectedEvent(match);
+      }
+    }
+  }, [initialEventId, nonPOEvents]);
 
   const filteredNonPOEvents = useMemo(() => {
     const q = logSearch.trim().toLowerCase();
@@ -203,7 +220,7 @@ export default function PurchaseOrdersHub({
               setActiveTab('invoice_intake');
             }}
           >
-            📸 Receive Without PO (Invoice)
+            📸 Open Non-PO Invoice
           </button>
           <button type="button" style={styles.primaryBtn} onClick={() => openNewPO()}>
             ＋ New Purchase Order
@@ -232,7 +249,7 @@ export default function PurchaseOrdersHub({
             }}
             onClick={() => setActiveTab('invoice_intake')}
           >
-            📸 Ingest Invoice (No PO)
+            📸 Open Non-PO Invoice
           </button>
           <button
             type="button"
@@ -1089,17 +1106,19 @@ const styles: Record<string, React.CSSProperties> = {
     inset: 0,
     backgroundColor: 'rgba(15, 23, 42, 0.65)',
     display: 'flex',
-    alignItems: 'center',
+    alignItems: 'flex-start',
     justifyContent: 'center',
     zIndex: 2000,
-    padding: '16px',
+    overflowY: 'auto',
+    padding: 'calc(16px + env(safe-area-inset-top, 0px)) 12px calc(24px + env(safe-area-inset-bottom, 0px)) 12px',
   },
   modalCard: {
     backgroundColor: '#ffffff',
     borderRadius: '14px',
     maxWidth: '760px',
     width: '100%',
-    maxHeight: '90vh',
+    margin: 'auto 0',
+    maxHeight: 'calc(100dvh - 36px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px))',
     overflowY: 'auto',
     boxShadow: '0 20px 50px rgba(0, 0, 0, 0.25)',
     display: 'flex',

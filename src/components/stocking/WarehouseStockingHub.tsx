@@ -2,6 +2,7 @@
 
 import React, { useState, useMemo } from 'react';
 import { Part, LotRecord } from '@/lib/dal/parts';
+import { Partner } from '@/lib/dal/partners';
 import { Location, create as createLocation, update as updateLocation } from '@/lib/dal/locations';
 import { PurchaseOrder } from '@/lib/dal/purchaseOrders';
 import { useFirestoreCollection } from '@/hooks/useFirestoreCollection';
@@ -26,14 +27,21 @@ import BinPutawayView from './BinPutawayView';
 import BarcodePrintModal from './BarcodePrintModal';
 import { LabelData } from './LabelPreview';
 import QuickAddPartModal from '@/components/QuickAddPartModal';
+import InvoiceIngestionPanel from '@/components/invoices/InvoiceIngestionPanel';
 
 interface WarehouseStockingHubProps {
   tenantId: string;
+  currentUserEmail?: string;
+  onOpenNonPOLog?: (eventId?: string) => void;
 }
 
-type SubTab = 'scan_putaway' | 'browse_bins' | 'print_station';
+type SubTab = 'scan_putaway' | 'non_po_invoice' | 'browse_bins' | 'print_station';
 
-export default function WarehouseStockingHub({ tenantId }: WarehouseStockingHubProps) {
+export default function WarehouseStockingHub({
+  tenantId,
+  currentUserEmail,
+  onOpenNonPOLog,
+}: WarehouseStockingHubProps) {
   const [activeTab, setActiveTab] = useState<SubTab>('scan_putaway');
 
   // Real-time Firestore Subscriptions
@@ -42,6 +50,13 @@ export default function WarehouseStockingHub({ tenantId }: WarehouseStockingHubP
     loading: partsLoading,
   } = useFirestoreCollection<Part>({
     collectionName: 'parts',
+    tenantId,
+  });
+
+  const {
+    data: partners,
+  } = useFirestoreCollection<Partner>({
+    collectionName: 'partners',
     tenantId,
   });
 
@@ -254,20 +269,27 @@ export default function WarehouseStockingHub({ tenantId }: WarehouseStockingHubP
       {/* Module Title, Action Toolbar & Sub-Navigation */}
       <div style={styles.hubHeader}>
         <div>
-          <h2 style={styles.hubTitle}>📥 Warehouse Stocking, Storage Map & Lot Labeling</h2>
+          <h2 style={styles.hubTitle}>📥 Receiving, Stocking &amp; Storage Map</h2>
           <p style={styles.hubSubtitle}>
-            Scan barcodes/QR, auto-generate Part # & Lot #, inspect the visual storage map, and print 1D/2D labels.
+            Receive items with or without a PO, scan barcodes/QR, auto-generate Part # &amp; Lot #, and manage warehouse bins.
           </p>
         </div>
 
-        {/* Prominent Creation & Labeling Action Bar */}
+        {/* Prominent Creation & Receiving Action Bar */}
         <div style={styles.topActionRow}>
+          <button
+            type="button"
+            style={styles.nonPoHeroBtn}
+            onClick={() => setActiveTab('non_po_invoice')}
+          >
+            📸 Open Non-PO Invoice
+          </button>
           <button
             type="button"
             style={styles.createPartHeroBtn}
             onClick={() => openQuickAddPart()}
           >
-            ⚡ New Part # & Lot #
+            ⚡ New Part # &amp; Lot #
           </button>
           <button
             type="button"
@@ -290,7 +312,17 @@ export default function WarehouseStockingHub({ tenantId }: WarehouseStockingHubP
             }}
             onClick={() => setActiveTab('scan_putaway')}
           >
-            🎯 Scan, Receive & Putaway
+            🎯 Scan, Receive &amp; Putaway
+          </button>
+          <button
+            type="button"
+            style={{
+              ...styles.tabBtn,
+              ...(activeTab === 'non_po_invoice' ? styles.tabBtnActiveNonPo : {}),
+            }}
+            onClick={() => setActiveTab('non_po_invoice')}
+          >
+            📸 Open Non-PO Invoice
           </button>
           <button
             type="button"
@@ -300,7 +332,7 @@ export default function WarehouseStockingHub({ tenantId }: WarehouseStockingHubP
             }}
             onClick={() => setActiveTab('browse_bins')}
           >
-            🗺️ Storage Map & Bins ({locations.length})
+            🗺️ Storage Map &amp; Bins ({locations.length})
           </button>
           <button
             type="button"
@@ -310,7 +342,7 @@ export default function WarehouseStockingHub({ tenantId }: WarehouseStockingHubP
             }}
             onClick={() => setActiveTab('print_station')}
           >
-            🏷️ Barcode / QR & Lot Print Station
+            🏷️ Barcode / QR &amp; Lot Labels
           </button>
         </div>
 
@@ -333,9 +365,74 @@ export default function WarehouseStockingHub({ tenantId }: WarehouseStockingHubP
         </div>
       </div>
 
+      {/* Main Tab Content: NON-PO INVOICE INTAKE DIRECTLY IN RECEIVING */}
+      {activeTab === 'non_po_invoice' && (
+        <div style={styles.tabContent}>
+          <div style={styles.nonPoBackRow}>
+            <button
+              type="button"
+              style={styles.secondaryBtn}
+              onClick={() => setActiveTab('scan_putaway')}
+            >
+              ← Back to Scan &amp; Putaway
+            </button>
+            {onOpenNonPOLog && (
+              <button
+                type="button"
+                style={styles.secondaryBtn}
+                onClick={() => onOpenNonPOLog()}
+              >
+                ⚠️ View Non-PO Event Log →
+              </button>
+            )}
+          </div>
+          <InvoiceIngestionPanel
+            tenantId={tenantId}
+            partners={partners}
+            parts={parts}
+            locations={locations}
+            currentUserEmail={currentUserEmail}
+            onViewEventLog={onOpenNonPOLog}
+          />
+        </div>
+      )}
+
       {/* Main Tab Content: SCAN & PUTAWAY */}
       {activeTab === 'scan_putaway' && (
         <div style={styles.tabContent}>
+          {/* Obvious Receiving Action Banner for Non-PO Invoices */}
+          {!selectedPart && !selectedBin && (
+            <div style={styles.nonPoReceivingBanner}>
+              <div style={{ flex: '1 1 260px' }}>
+                <div style={styles.nonPoBannerTag}>NO PURCHASE ORDER?</div>
+                <div style={styles.nonPoBannerTitle}>
+                  Received supplies, parts, or services without a PO?
+                </div>
+                <div style={styles.nonPoBannerSub}>
+                  Snap or upload the invoice photo to auto-create the supplier partner, add items to inventory, and document the out-of-norm event.
+                </div>
+              </div>
+              <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  style={styles.nonPoBannerCtaBtn}
+                  onClick={() => setActiveTab('non_po_invoice')}
+                >
+                  📸 Open Non-PO Invoice
+                </button>
+                {onOpenNonPOLog && (
+                  <button
+                    type="button"
+                    style={styles.nonPoBannerLogBtn}
+                    onClick={() => onOpenNonPOLog()}
+                  >
+                    ⚠️ Non-PO Log
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
           {/* Universal Barcode & QR Scanner Bar */}
           <WarehouseScanner
             onScan={handleScanResolved}
@@ -1090,6 +1187,7 @@ export default function WarehouseStockingHub({ tenantId }: WarehouseStockingHubP
           tenantId={tenantId}
           initialSku={unrecognizedCode}
           existingParts={parts}
+          partners={partners}
           locations={locations}
           defaultLocationId={modalDefaultLocId}
           defaultBinName={modalDefaultBinName}
@@ -1835,24 +1933,105 @@ const styles: Record<string, React.CSSProperties> = {
   },
   modalBackdrop: {
     position: 'fixed',
-    top: 0,
-    left: 0,
-    right: 0,
-    bottom: 0,
+    inset: 0,
     backgroundColor: 'rgba(15, 23, 42, 0.65)',
     display: 'flex',
-    alignItems: 'center',
+    alignItems: 'flex-start',
     justifyContent: 'center',
     zIndex: 9999,
-    padding: '16px',
+    overflowY: 'auto',
+    padding: 'calc(16px + env(safe-area-inset-top, 0px)) 12px calc(24px + env(safe-area-inset-bottom, 0px)) 12px',
   },
   newLocModal: {
     backgroundColor: '#ffffff',
     borderRadius: '14px',
-    padding: '24px',
+    padding: '20px',
     maxWidth: '500px',
     width: '100%',
+    margin: 'auto 0',
+    maxHeight: 'calc(100dvh - 36px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px))',
+    overflowY: 'auto',
     boxShadow: '0 20px 25px -5px rgba(0, 0, 0, 0.2)',
+  },
+  nonPoHeroBtn: {
+    padding: '9px 16px',
+    borderRadius: '8px',
+    border: '1.5px solid #d97706',
+    backgroundColor: '#fef3c7',
+    color: '#92400e',
+    fontSize: '0.85rem',
+    fontWeight: 800,
+    cursor: 'pointer',
+    boxShadow: '0 1px 3px rgba(217, 119, 6, 0.2)',
+  },
+  tabBtnActiveNonPo: {
+    backgroundColor: '#fef3c7',
+    color: '#92400e',
+    boxShadow: '0 1px 3px rgba(217, 119, 6, 0.18)',
+  },
+  nonPoBackRow: {
+    display: 'flex',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: '8px',
+  },
+  nonPoReceivingBanner: {
+    display: 'flex',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: '14px',
+    padding: '16px 18px',
+    borderRadius: '12px',
+    backgroundColor: '#fffbeb',
+    border: '2px solid #f59e0b',
+    boxShadow: '0 2px 8px rgba(245, 158, 11, 0.12)',
+  },
+  nonPoBannerTag: {
+    display: 'inline-block',
+    padding: '2px 8px',
+    borderRadius: '6px',
+    backgroundColor: '#92400e',
+    color: '#ffffff',
+    fontSize: '0.68rem',
+    fontWeight: 800,
+    letterSpacing: '0.04em',
+    marginBottom: '6px',
+  },
+  nonPoBannerTitle: {
+    fontSize: '1.05rem',
+    fontWeight: 800,
+    color: '#78350f',
+    marginBottom: '2px',
+  },
+  nonPoBannerSub: {
+    fontSize: '0.8125rem',
+    color: '#92400e',
+    lineHeight: 1.4,
+  },
+  nonPoBannerCtaBtn: {
+    padding: '11px 18px',
+    borderRadius: '8px',
+    border: 'none',
+    backgroundColor: '#d97706',
+    color: '#ffffff',
+    fontSize: '0.9rem',
+    fontWeight: 800,
+    cursor: 'pointer',
+    boxShadow: '0 2px 6px rgba(217, 119, 6, 0.3)',
+    whiteSpace: 'nowrap',
+  },
+  nonPoBannerLogBtn: {
+    padding: '11px 14px',
+    borderRadius: '8px',
+    border: '1.5px solid #d97706',
+    backgroundColor: '#ffffff',
+    color: '#92400e',
+    fontSize: '0.85rem',
+    fontWeight: 700,
+    cursor: 'pointer',
+    whiteSpace: 'nowrap',
   },
   binGenBox: {
     backgroundColor: '#eff6ff',

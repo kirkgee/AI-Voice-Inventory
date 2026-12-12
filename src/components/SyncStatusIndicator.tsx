@@ -54,30 +54,31 @@ export default function SyncStatusIndicator({ compact = false }: SyncStatusIndic
     ? {
         display: 'inline-flex',
         alignItems: 'center',
-        gap: '8px',
-        padding: '4px 12px',
-        borderRadius: '999px',
-        backgroundColor: 'rgba(255, 255, 255, 0.1)',
-        border: '1px solid rgba(0,0,0,0.1)',
+        gap: '6px',
+        padding: '7px 12px',
+        borderRadius: '8px',
+        backgroundColor: '#ffffff',
+        border: '1px solid #cbd5e1',
         cursor: 'pointer',
-        fontSize: '0.875rem'
+        fontSize: '0.8125rem',
+        whiteSpace: 'nowrap',
       }
     : {
         position: 'fixed',
-        bottom: '24px',
-        right: '24px',
+        bottom: 'calc(16px + env(safe-area-inset-bottom, 0px))',
+        right: '16px',
         display: 'flex',
         flexDirection: 'column',
         alignItems: 'flex-end',
         gap: '8px',
-        padding: '12px 16px',
+        padding: '10px 14px',
         borderRadius: '12px',
         backgroundColor: '#ffffff',
         boxShadow: '0 4px 6px -1px rgba(0, 0, 0, 0.1), 0 2px 4px -1px rgba(0, 0, 0, 0.06)',
         border: '1px solid #e5e7eb',
         cursor: 'pointer',
-        zIndex: 50,
-        transition: 'all 0.3s ease'
+        zIndex: 40,
+        transition: 'all 0.3s ease',
       };
 
   const dotStyle: React.CSSProperties = {

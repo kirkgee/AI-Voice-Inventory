@@ -273,10 +273,12 @@ const styles: Record<string, React.CSSProperties> = {
   },
   tabBar: {
     display: 'flex',
+    flexWrap: 'wrap',
     backgroundColor: '#f1f5f9',
     padding: '4px',
     borderRadius: '8px',
     gap: '4px',
+    maxWidth: '100%',
   },
   tabBtn: {
     padding: '8px 16px',
