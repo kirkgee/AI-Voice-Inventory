@@ -2,6 +2,7 @@
 
 import React, { useState } from 'react';
 import { Part, LotRecord, create as createPart } from '@/lib/dal/parts';
+import { Partner } from '@/lib/dal/partners';
 import { Location, update as updateLocation } from '@/lib/dal/locations';
 import {
   generatePartNumber,
@@ -25,6 +26,8 @@ export interface QuickAddPartModalProps {
   initialLotNumber?: string;
   /** Optional: existing parts list for smart sequential SKU generation */
   existingParts?: Part[];
+  /** Optional: known suppliers/partners for autocomplete suggestions */
+  partners?: Partner[];
   /** Optional: available locations for immediate putaway assignment */
   locations?: Location[];
   /** Optional: default location ID when creating directly from a bin/location */
@@ -69,6 +72,7 @@ export default function QuickAddPartModal({
   initialSku = '',
   initialLotNumber = '',
   existingParts = [],
+  partners = [],
   locations = [],
   defaultLocationId = '',
   defaultBinName = '',
@@ -379,11 +383,22 @@ export default function QuickAddPartModal({
               <input
                 style={styles.input}
                 type="text"
+                list="quick-add-part-suppliers"
                 value={form.supplier}
                 onChange={e => handleChange('supplier', e.target.value)}
                 placeholder="Supplier name"
                 disabled={saving}
               />
+              <datalist id="quick-add-part-suppliers">
+                {Array.from(
+                  new Set([
+                    ...partners.map(p => (p.name || '').trim()).filter(Boolean),
+                    ...existingParts.map(p => (p.supplier || '').trim()).filter(Boolean),
+                  ])
+                ).map(name => (
+                  <option key={name} value={name} />
+                ))}
+              </datalist>
             </div>
 
             {locations.length > 0 && (

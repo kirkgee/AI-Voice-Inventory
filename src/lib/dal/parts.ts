@@ -27,6 +27,8 @@ export interface Part {
   lots?: LotRecord[];
   description?: string;
   supplier?: string;
+  supplierId?: string;
+  itemCategory?: 'part' | 'material' | 'service';
   type?: string;
   quantity?: number;
   parLevel?: number;
@@ -35,6 +37,8 @@ export interface Part {
   binName?: string;
   barcode?: string;
   qrCode?: string;
+  createdWithoutPO?: boolean;
+  sourceInvoiceNumber?: string;
   createdAt?: any;
   updatedAt?: any;
   [key: string]: any;

@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect, useCallback } from 'react';
 import { Part, getAll as getAllParts } from '@/lib/dal/parts';
+import { Partner, getAll as getAllPartners } from '@/lib/dal/partners';
 import {
   PurchaseOrder,
   create as createPO,
@@ -25,6 +26,8 @@ export interface PurchaseOrderFormProps {
   tenantId: string;
   /** Pass an existing PO to enter edit mode; omit for create mode */
   existingPO?: PurchaseOrder | null;
+  /** Optional pre-filled supplier name when launching a new PO from a partner/supplier card */
+  initialSupplier?: string;
   onSaved?: (poId: string) => void;
   onCancel?: () => void;
 }
@@ -43,13 +46,15 @@ const STATUS_OPTIONS = ['draft', 'ordered', 'shipped', 'completed', 'cancelled']
 export default function PurchaseOrderForm({
   tenantId,
   existingPO,
+  initialSupplier = '',
   onSaved,
   onCancel,
 }: PurchaseOrderFormProps) {
   const isEdit = Boolean(existingPO);
 
-  // ─ Parts list (shared across all line item selectors)
+  // ─ Parts & Partners lists (shared across selectors & supplier autocomplete)
   const [parts, setParts] = useState<Part[]>([]);
+  const [partners, setPartners] = useState<Partner[]>([]);
   const [partsLoading, setPartsLoading] = useState(true);
 
   // ─ Quick-add modal
@@ -59,7 +64,7 @@ export default function PurchaseOrderForm({
 
   // ─ PO header fields
   const [form, setForm] = useState<POFormState>(() => ({
-    supplier: existingPO?.supplier ?? '',
+    supplier: existingPO?.supplier ?? initialSupplier ?? '',
     status: existingPO?.status ?? 'draft',
     expectedDeliveryDate: existingPO?.expectedDeliveryDate
       ? typeof existingPO.expectedDeliveryDate === 'string'
@@ -89,8 +94,12 @@ export default function PurchaseOrderForm({
   const loadParts = useCallback(async () => {
     try {
       setPartsLoading(true);
-      const allParts = await getAllParts(tenantId);
+      const [allParts, allPartners] = await Promise.all([
+        getAllParts(tenantId),
+        getAllPartners(tenantId).catch(() => [] as Partner[]),
+      ]);
       setParts(allParts);
+      setPartners(allPartners);
     } catch (err) {
       console.error('Failed to load parts', err);
     } finally {
@@ -239,11 +248,22 @@ export default function PurchaseOrderForm({
             <input
               style={styles.input}
               type="text"
+              list="po-supplier-partners-list"
               value={form.supplier}
               onChange={e => handleFormChange('supplier', e.target.value)}
-              placeholder="Supplier name"
+              placeholder="Select or type supplier name"
               disabled={saving}
             />
+            <datalist id="po-supplier-partners-list">
+              {Array.from(
+                new Set([
+                  ...partners.map(p => (p.name || '').trim()).filter(Boolean),
+                  ...parts.map(p => (p.supplier || '').trim()).filter(Boolean),
+                ])
+              ).map(name => (
+                <option key={name} value={name} />
+              ))}
+            </datalist>
           </div>
           <div style={styles.fieldQuarter}>
             <label style={styles.label}>Status</label>
@@ -434,6 +454,7 @@ export default function PurchaseOrderForm({
         <QuickAddPartModal
           tenantId={tenantId}
           existingParts={parts}
+          partners={partners}
           onPartCreated={handlePartCreated}
           onClose={handleCloseModal}
           defaultSupplier={form.supplier}

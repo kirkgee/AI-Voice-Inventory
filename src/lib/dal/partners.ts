@@ -4,12 +4,22 @@ import {
   onSnapshot, query, where, serverTimestamp,
   Unsubscribe, DocumentData, QuerySnapshot
 } from 'firebase/firestore';
+import { stripUndefinedDeep } from '@/lib/purchaseOrders/poLineItemUtils';
 
 export interface Partner {
   id: string;
   tenantId: string;
   name?: string;
   type?: string;
+  status?: string;
+  email?: string;
+  phone?: string;
+  address?: string;
+  website?: string;
+  taxId?: string;
+  notes?: string;
+  onboardingSource?: string;
+  createdWithoutPO?: boolean;
   createdAt?: any;
   updatedAt?: any;
   [key: string]: any;
@@ -70,8 +80,9 @@ export async function getById(tenantId: string, id: string): Promise<Partner | n
  * Creates a new partner.
  */
 export async function create(tenantId: string, data: Omit<Partner, 'id' | 'tenantId'>): Promise<string> {
+  const sanitized = stripUndefinedDeep(data);
   const docRef = await addDoc(collection(db, COLLECTION_NAME), {
-    ...data,
+    ...sanitized,
     tenantId,
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
@@ -83,9 +94,10 @@ export async function create(tenantId: string, data: Omit<Partner, 'id' | 'tenan
  * Updates an existing partner.
  */
 export async function update(tenantId: string, id: string, data: Partial<Partner>): Promise<void> {
+  const sanitized = stripUndefinedDeep(data);
   const docRef = doc(db, COLLECTION_NAME, id);
   await updateDoc(docRef, {
-    ...data,
+    ...sanitized,
     updatedAt: serverTimestamp(),
   });
 }

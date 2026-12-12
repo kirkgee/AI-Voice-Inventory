@@ -2,7 +2,7 @@
 
 import React, { useState } from 'react';
 import SyncStatusIndicator from '@/components/SyncStatusIndicator';
-import PurchaseOrderForm from '@/components/PurchaseOrderForm';
+import PurchaseOrdersHub from '@/components/invoices/PurchaseOrdersHub';
 import RepairExecutionHub from '@/components/repair/RepairExecutionHub';
 import WarehouseStockingHub from '@/components/stocking/WarehouseStockingHub';
 import AuthModal, { useAuthSession } from '@/components/AuthModal';
@@ -14,8 +14,6 @@ type AppSection = 'repairs' | 'purchase_orders' | 'stocking_putaway';
 
 export default function Home() {
   const [activeSection, setActiveSection] = useState<AppSection>('stocking_putaway');
-  const [showPOForm, setShowPOForm] = useState(false);
-  const [lastSavedPOId, setLastSavedPOId] = useState<string | null>(null);
   const [showAuthModal, setShowAuthModal] = useState(false);
 
   const {
@@ -26,11 +24,6 @@ export default function Home() {
     setTenantId,
     role,
   } = useAuthSession(DEFAULT_TENANT_ID);
-
-  function handlePOSaved(poId: string) {
-    setLastSavedPOId(poId);
-    setShowPOForm(false);
-  }
 
   return (
     <main style={styles.main}>
@@ -114,30 +107,10 @@ export default function Home() {
       ) : activeSection === 'repairs' ? (
         <RepairExecutionHub tenantId={tenantId} />
       ) : (
-        <div style={{ marginTop: '24px' }}>
-          {!showPOForm ? (
-            <>
-              <button
-                onClick={() => setShowPOForm(true)}
-                style={styles.primaryBtn}
-              >
-                ＋ New Purchase Order
-              </button>
-
-              {lastSavedPOId && (
-                <div style={styles.successBanner}>
-                  ✓ Purchase Order saved successfully (ID: {lastSavedPOId})
-                </div>
-              )}
-            </>
-          ) : (
-            <PurchaseOrderForm
-              tenantId={tenantId}
-              onSaved={handlePOSaved}
-              onCancel={() => setShowPOForm(false)}
-            />
-          )}
-        </div>
+        <PurchaseOrdersHub
+          tenantId={tenantId}
+          currentUserEmail={user?.email ?? undefined}
+        />
       )}
 
       {/* Authentication & Workspace Modal */}

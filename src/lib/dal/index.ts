@@ -6,4 +6,5 @@ export * as users from './users';
 export * as reports from './reports';
 export * as jobConfigurations from './jobConfigurations';
 export * as repairOrders from './repairOrders';
+export * as inventoryEvents from './inventoryEvents';
 
