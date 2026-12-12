@@ -139,8 +139,10 @@ export default function AuthModal({
       onClose();
     } catch (err: any) {
       if (err?.code === 'auth/unauthorized-domain') {
+        const currentHost =
+          typeof window !== 'undefined' ? window.location.hostname : 'ai-voice-inventory.vercel.app';
         setError(
-          'Domain not yet authorized in Firebase Console (Authentication -> Settings -> Authorized domains -> add inventory.aivoice.global), or use Email/Password sign-in.'
+          `Domain "${currentHost}" is not yet authorized in Firebase Console (Authentication -> Settings -> Authorized domains), or use Email/Password sign-in.`
         );
       } else {
         setError(err?.message || 'Google Sign-In failed.');
