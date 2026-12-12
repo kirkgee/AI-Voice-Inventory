@@ -1,13 +1,13 @@
 {
   "name": "ai-voice-inventory",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "private": true,
   "scripts": {
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
     "lint": "tsc --noEmit",
-    "test": "npx tsx scripts/test-repair-framework.ts && npx tsx scripts/test-stocking-putaway.ts"
+    "test": "npx tsx scripts/test-repair-framework.ts && npx tsx scripts/test-stocking-putaway.ts && npx tsx scripts/test-po-multi-supplier.ts"
   },
   "dependencies": {
     "@types/jsbarcode": "^3.11.4",

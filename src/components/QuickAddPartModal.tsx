@@ -8,6 +8,10 @@ import {
   generateLotNumber,
   extractBinNamesFromLocation,
 } from '@/lib/stocking/barcodeUtils';
+import {
+  findDuplicatePartMatches,
+  stripUndefinedDeep,
+} from '@/lib/purchaseOrders/poLineItemUtils';
 
 export interface QuickAddPartModalProps {
   tenantId: string;
@@ -98,6 +102,19 @@ export default function QuickAddPartModal({
   const selectedLocation = locations.find(l => l.id === form.locationId);
   const availableBins = selectedLocation ? extractBinNamesFromLocation(selectedLocation) : [];
 
+  const duplicateMatches = findDuplicatePartMatches(
+    existingParts,
+    form.sku,
+    form.supplier
+  );
+  const otherSuppliersForSku = Array.from(
+    new Set(
+      duplicateMatches.sameSkuDifferentSupplier
+        .map(p => (p.supplier || 'Unspecified supplier').trim())
+        .filter(Boolean)
+    )
+  );
+
   function handleChange(field: keyof FormState, value: string) {
     setForm(prev => ({ ...prev, [field]: value }));
     if (errors[field]) {
@@ -172,7 +189,7 @@ export default function QuickAddPartModal({
 
       const initialLots: LotRecord[] = cleanLot
         ? [
-            {
+            stripUndefinedDeep({
               lotNumber: cleanLot,
               quantity: numQty,
               locationId: cleanLocId,
@@ -180,11 +197,11 @@ export default function QuickAddPartModal({
               receivedDate: new Date().toISOString().slice(0, 10),
               expirationDate: form.expirationDate || undefined,
               supplier: form.supplier.trim() || undefined,
-            },
+            }),
           ]
         : [];
 
-      const partData: Omit<Part, 'id' | 'tenantId'> = {
+      const partData: Omit<Part, 'id' | 'tenantId'> = stripUndefinedDeep({
         sku: cleanSku,
         lotNumber: cleanLot || undefined,
         expirationDate: form.expirationDate || undefined,
@@ -197,7 +214,7 @@ export default function QuickAddPartModal({
         value: Number(form.value),
         locationId: cleanLocId,
         binName: cleanBin,
-      };
+      });
 
       const newId = await createPart(tenantId, partData);
 
@@ -392,6 +409,24 @@ export default function QuickAddPartModal({
             )}
           </div>
 
+          {duplicateMatches.sameSkuDifferentSupplier.length > 0 && (
+            <div style={styles.infoBanner}>
+              ℹ️ Part number <strong>{form.sku.trim()}</strong> also exists from{' '}
+              <strong>{otherSuppliersForSku.join(', ')}</strong>. Saving will create a separate
+              entry for {form.supplier.trim() || 'this supplier'}.
+            </div>
+          )}
+
+          {duplicateMatches.sameSkuAndSupplier.length > 0 && (
+            <div style={styles.warnBanner}>
+              ⚠️ A part with SKU <strong>{form.sku.trim()}</strong> and{' '}
+              {form.supplier.trim()
+                ? `supplier "${form.supplier.trim()}"`
+                : 'no supplier'}{' '}
+              already exists in the catalog.
+            </div>
+          )}
+
           {/* Bin Assignment if location selected */}
           {locations.length > 0 && form.locationId && (
             <div style={styles.fieldFull}>
@@ -574,6 +609,22 @@ const styles: Record<string, React.CSSProperties> = {
     borderRadius: '8px',
     color: '#dc2626',
     fontSize: '0.875rem',
+  },
+  infoBanner: {
+    padding: '8px 12px',
+    backgroundColor: '#eff6ff',
+    border: '1px solid #bfdbfe',
+    borderRadius: '8px',
+    color: '#1e40af',
+    fontSize: '0.8125rem',
+  },
+  warnBanner: {
+    padding: '8px 12px',
+    backgroundColor: '#fffbeb',
+    border: '1px solid #fde68a',
+    borderRadius: '8px',
+    color: '#92400e',
+    fontSize: '0.8125rem',
   },
   form: {
     padding: '18px 24px',

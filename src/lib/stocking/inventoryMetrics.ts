@@ -40,9 +40,16 @@ export function calculatePartMetrics(
 
     if (po.items && Array.isArray(po.items)) {
       for (const item of po.items) {
-        const matchesPart =
-          (item.partId && item.partId === part.id) ||
-          (item.sku && part.sku && item.sku.toLowerCase() === part.sku.toLowerCase());
+        let matchesPart = false;
+        if (item.partId) {
+          // Match strictly by unique part ID so parts sharing a SKU across different suppliers do not collide
+          matchesPart = item.partId === part.id;
+        } else if (item.sku && part.sku && item.sku.toLowerCase() === part.sku.toLowerCase()) {
+          // Legacy fallback when partId is absent: require supplier compatibility when both specify a supplier
+          const itemSupplier = (item.supplier || po.supplier || '').trim().toLowerCase();
+          const partSupplier = (part.supplier || '').trim().toLowerCase();
+          matchesPart = !itemSupplier || !partSupplier || itemSupplier === partSupplier;
+        }
 
         if (matchesPart) {
           const qty = Number(item.quantity || 0);
@@ -50,7 +57,7 @@ export function calculatePartMetrics(
           activePOs.push({
             poId: po.id,
             status: po.status || 'ordered',
-            supplier: po.supplier,
+            supplier: item.supplier || po.supplier,
             quantityOrdered: qty,
             expectedDeliveryDate: po.expectedDeliveryDate,
           });

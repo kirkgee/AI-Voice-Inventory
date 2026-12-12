@@ -4,6 +4,7 @@ import {
   onSnapshot, query, where, writeBatch, serverTimestamp, increment,
   Unsubscribe, DocumentData, QuerySnapshot, Query
 } from 'firebase/firestore';
+import { stripUndefinedDeep } from '@/lib/purchaseOrders/poLineItemUtils';
 
 export interface LotRecord {
   lotNumber: string;
@@ -94,8 +95,9 @@ export async function getById(tenantId: string, id: string): Promise<Part | null
  * Creates a new part.
  */
 export async function create(tenantId: string, data: Omit<Part, 'id' | 'tenantId'>): Promise<string> {
+  const sanitized = stripUndefinedDeep(data);
   const docRef = await addDoc(collection(db, COLLECTION_NAME), {
-    ...data,
+    ...sanitized,
     tenantId,
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
@@ -107,9 +109,10 @@ export async function create(tenantId: string, data: Omit<Part, 'id' | 'tenantId
  * Updates an existing part.
  */
 export async function update(tenantId: string, id: string, data: Partial<Part>): Promise<void> {
+  const sanitized = stripUndefinedDeep(data);
   const docRef = doc(db, COLLECTION_NAME, id);
   await updateDoc(docRef, {
-    ...data,
+    ...sanitized,
     updatedAt: serverTimestamp(),
   });
 }
@@ -141,6 +144,7 @@ export async function search(tenantId: string, searchQuery: string): Promise<Par
   const lowerQuery = searchQuery.toLowerCase();
   return allParts.filter(part => 
     (part.sku?.toLowerCase().includes(lowerQuery)) || 
+    (part.supplier?.toLowerCase().includes(lowerQuery)) ||
     (part.lotNumber?.toLowerCase().includes(lowerQuery)) ||
     (part.lots?.some(l => l.lotNumber?.toLowerCase().includes(lowerQuery))) ||
     (part.description?.toLowerCase().includes(lowerQuery))
@@ -176,8 +180,9 @@ export async function bulkDelete(tenantId: string, ids: string[]): Promise<void>
 export async function bulkUpdate(tenantId: string, updates: { id: string; data: Partial<Part> }[]): Promise<void> {
   const batch = writeBatch(db);
   updates.forEach(({ id, data }) => {
+    const sanitized = stripUndefinedDeep(data);
     batch.update(doc(db, COLLECTION_NAME, id), {
-      ...data,
+      ...sanitized,
       updatedAt: serverTimestamp(),
     });
   });

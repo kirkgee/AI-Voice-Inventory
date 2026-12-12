@@ -463,13 +463,16 @@ export function resolveScanCode(
     }
   }
 
-  // 4. No prefix: Check exact match against Parts (SKU, barcode, ID, or Lot Number)
-  const exactPart = parts.find(p => 
-    p.sku?.toLowerCase() === cleaned.toLowerCase() ||
-    p.id === cleaned ||
-    p.barcode?.toLowerCase() === cleaned.toLowerCase() ||
-    p.qrCode?.toLowerCase() === cleaned.toLowerCase()
-  );
+  // 4. No prefix: Check exact match against Parts (ID first, then SKU/barcode/QR, or Lot Number)
+  const exactById = parts.find(p => p.id === cleaned);
+  const exactPartMatches = exactById
+    ? [exactById]
+    : parts.filter(p =>
+        p.sku?.toLowerCase() === cleaned.toLowerCase() ||
+        p.barcode?.toLowerCase() === cleaned.toLowerCase() ||
+        p.qrCode?.toLowerCase() === cleaned.toLowerCase()
+      );
+  const exactPart = exactPartMatches[0];
 
   // Also check if cleaned matches a combined "<SKU>-<LOT>" 1D barcode
   const combinedPartLotMatch = !exactPart
@@ -522,6 +525,7 @@ export function resolveScanCode(
       matchedPart: resolvedPart,
       matchedLotNumber: lotDirectMatch?.lotNumber || resolvedPart.lotNumber,
       matchedLotRecord: lotDirectMatch?.lotRecord,
+      ...(exactPartMatches.length > 1 ? { multipleMatches: { parts: exactPartMatches } } : {}),
     };
   }
 

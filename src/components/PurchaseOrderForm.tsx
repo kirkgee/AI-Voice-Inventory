@@ -9,17 +9,17 @@ import {
 } from '@/lib/dal/purchaseOrders';
 import PartSearchSelect from './PartSearchSelect';
 import QuickAddPartModal from './QuickAddPartModal';
+import {
+  POLineItem,
+  createEmptyLineItem,
+  createLineKey,
+  applyPartSelectionToLineItem,
+  sanitizePOLineItemsForSave,
+} from '@/lib/purchaseOrders/poLineItemUtils';
 
 // ─── Types ───────────────────────────────────────────────
 
-export interface POLineItem {
-  partId: string;
-  sku: string;
-  lotNumber?: string;
-  description: string;
-  quantity: number;
-  unitPrice: number;
-}
+export type { POLineItem };
 
 export interface PurchaseOrderFormProps {
   tenantId: string;
@@ -37,10 +37,6 @@ interface POFormState {
 }
 
 const STATUS_OPTIONS = ['draft', 'ordered', 'shipped', 'completed', 'cancelled'];
-
-function emptyLineItem(): POLineItem {
-  return { partId: '', sku: '', description: '', quantity: 1, unitPrice: 0 };
-}
 
 // ─── Component ───────────────────────────────────────────
 
@@ -75,10 +71,13 @@ export default function PurchaseOrderForm({
 
   // ─ Line items
   const [lineItems, setLineItems] = useState<POLineItem[]>(() => {
-    if (existingPO?.items && Array.isArray(existingPO.items)) {
-      return existingPO.items as POLineItem[];
+    if (existingPO?.items && Array.isArray(existingPO.items) && existingPO.items.length > 0) {
+      return existingPO.items.map(item => ({
+        ...item,
+        lineKey: createLineKey(),
+      }));
     }
-    return [emptyLineItem()];
+    return [createEmptyLineItem()];
   });
 
   // ─ Save state
@@ -118,29 +117,15 @@ export default function PurchaseOrderForm({
   }
 
   function handlePartSelected(index: number, part: Part) {
-    if (!part.id) {
-      // Deselection
-      handleLineItemChange(index, 'partId', '');
-      handleLineItemChange(index, 'sku', '');
-      handleLineItemChange(index, 'description', '');
-      return;
-    }
     setLineItems(prev => {
       const next = [...prev];
-      next[index] = {
-        ...next[index],
-        partId: part.id,
-        sku: part.sku || '',
-        lotNumber: next[index].lotNumber || part.lotNumber || '',
-        description: part.description || '',
-        unitPrice: next[index].unitPrice || part.value || 0,
-      };
+      next[index] = applyPartSelectionToLineItem(next[index], part);
       return next;
     });
   }
 
   function addLineItem() {
-    setLineItems(prev => [...prev, emptyLineItem()]);
+    setLineItems(prev => [...prev, createEmptyLineItem()]);
   }
 
   function removeLineItem(index: number) {
@@ -156,8 +141,8 @@ export default function PurchaseOrderForm({
   }
 
   function handlePartCreated(newPart: Part) {
-    // Add the new part to the parts list so it appears in all selectors
-    setParts(prev => [...prev, newPart]);
+    // Add the new part to the parts list (deduplicated strictly by unique part ID, never by SKU)
+    setParts(prev => (prev.some(p => p.id === newPart.id) ? prev : [...prev, newPart]));
 
     // If we know which line item triggered the modal, auto-assign
     if (addPartForLineIndex !== null) {
@@ -180,15 +165,29 @@ export default function PurchaseOrderForm({
     0
   );
 
+  const lineSuppliers = Array.from(
+    new Set(
+      lineItems
+        .filter(li => li.partId)
+        .map(li => (li.supplier || parts.find(p => p.id === li.partId)?.supplier || '').trim())
+        .filter(Boolean)
+    )
+  );
+
   // ─── Save ──────────────────────────────────────────────
 
   async function handleSave() {
-    // Basic validation
-    const validItems = lineItems.filter(li => li.partId);
+    // Basic validation & clean persistence payload (preserves same SKU across different suppliers)
+    const validItems = sanitizePOLineItemsForSave(lineItems);
     if (validItems.length === 0) {
       setSaveError('Please add at least one part to the purchase order.');
       return;
     }
+
+    const savedTotalValue = validItems.reduce(
+      (sum, item) => sum + item.quantity * item.unitPrice,
+      0
+    );
 
     setSaving(true);
     setSaveError(null);
@@ -200,7 +199,7 @@ export default function PurchaseOrderForm({
         expectedDeliveryDate: form.expectedDeliveryDate || null,
         notes: form.notes.trim(),
         items: validItems,
-        value: totalValue,
+        value: savedTotalValue,
       };
 
       let poId: string;
@@ -299,6 +298,12 @@ export default function PurchaseOrderForm({
           </button>
         </div>
 
+        {lineSuppliers.length > 1 && (
+          <div style={styles.multiSupplierBanner}>
+            ℹ️ Multi-supplier order: line items span {lineSuppliers.length} suppliers ({lineSuppliers.join(', ')}).
+          </div>
+        )}
+
         {partsLoading ? (
           <div style={styles.loadingText}>Loading parts...</div>
         ) : (
@@ -307,71 +312,92 @@ export default function PurchaseOrderForm({
             <div style={styles.lineItemHeader}>
               <div style={{ ...styles.colPart, fontWeight: 600 }}>Part</div>
               <div style={{ ...styles.colSku, fontWeight: 600 }}>SKU</div>
+              <div style={{ ...styles.colSupplier, fontWeight: 600 }}>Supplier</div>
               <div style={{ ...styles.colQty, fontWeight: 600 }}>Qty</div>
               <div style={{ ...styles.colPrice, fontWeight: 600 }}>Unit Price</div>
               <div style={{ ...styles.colTotal, fontWeight: 600 }}>Total</div>
               <div style={styles.colActions}></div>
             </div>
 
-            {lineItems.map((item, index) => (
-              <div key={index} style={styles.lineItemRow}>
-                <div style={styles.colPart}>
-                  <PartSearchSelect
-                    parts={parts}
-                    selectedPartId={item.partId || null}
-                    onSelect={part => handlePartSelected(index, part)}
-                    onAddNew={() => openAddPartModal(index)}
-                    disabled={saving}
-                  />
-                </div>
-                <div style={styles.colSku}>
-                  <span style={styles.skuDisplay}>{item.sku || '—'}</span>
-                </div>
-                <div style={styles.colQty}>
-                  <input
-                    style={styles.inputSmall}
-                    type="number"
-                    min="1"
-                    value={item.quantity}
-                    onChange={e =>
-                      handleLineItemChange(index, 'quantity', Math.max(1, Number(e.target.value) || 1))
-                    }
-                    disabled={saving}
-                  />
-                </div>
-                <div style={styles.colPrice}>
-                  <input
-                    style={styles.inputSmall}
-                    type="number"
-                    min="0"
-                    step="0.01"
-                    value={item.unitPrice}
-                    onChange={e =>
-                      handleLineItemChange(index, 'unitPrice', Math.max(0, Number(e.target.value) || 0))
-                    }
-                    disabled={saving}
-                  />
-                </div>
-                <div style={styles.colTotal}>
-                  <span style={styles.totalDisplay}>
-                    ${(item.quantity * item.unitPrice).toFixed(2)}
-                  </span>
-                </div>
-                <div style={styles.colActions}>
-                  {lineItems.length > 1 && (
-                    <button
-                      style={styles.removeBtn}
-                      onClick={() => removeLineItem(index)}
+            {lineItems.map((item, index) => {
+              const matchedPart = item.partId
+                ? parts.find(p => p.id === item.partId)
+                : undefined;
+              const resolvedSupplier = (
+                item.supplier ||
+                matchedPart?.supplier ||
+                ''
+              ).trim();
+
+              return (
+                <div key={item.lineKey || index} style={styles.lineItemRow}>
+                  <div style={styles.colPart}>
+                    <PartSearchSelect
+                      parts={parts}
+                      selectedPartId={item.partId || null}
+                      onSelect={part => handlePartSelected(index, part)}
+                      onAddNew={() => openAddPartModal(index)}
                       disabled={saving}
-                      title="Remove line item"
-                      type="button"
-                    >
-                      🗑
-                    </button>
-                  )}
+                    />
+                  </div>
+                  <div style={styles.colSku}>
+                    <span style={styles.skuDisplay}>{item.sku || '—'}</span>
+                  </div>
+                  <div style={styles.colSupplier}>
+                    {resolvedSupplier ? (
+                      <span style={styles.supplierBadge} title={resolvedSupplier}>
+                        {resolvedSupplier}
+                      </span>
+                    ) : (
+                      <span style={styles.skuDisplay}>—</span>
+                    )}
+                  </div>
+                  <div style={styles.colQty}>
+                    <input
+                      style={styles.inputSmall}
+                      type="number"
+                      min="1"
+                      value={item.quantity}
+                      onChange={e =>
+                        handleLineItemChange(index, 'quantity', Math.max(1, Number(e.target.value) || 1))
+                      }
+                      disabled={saving}
+                    />
+                  </div>
+                  <div style={styles.colPrice}>
+                    <input
+                      style={styles.inputSmall}
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      value={item.unitPrice}
+                      onChange={e =>
+                        handleLineItemChange(index, 'unitPrice', Math.max(0, Number(e.target.value) || 0))
+                      }
+                      disabled={saving}
+                    />
+                  </div>
+                  <div style={styles.colTotal}>
+                    <span style={styles.totalDisplay}>
+                      ${(item.quantity * item.unitPrice).toFixed(2)}
+                    </span>
+                  </div>
+                  <div style={styles.colActions}>
+                    {lineItems.length > 1 && (
+                      <button
+                        style={styles.removeBtn}
+                        onClick={() => removeLineItem(index)}
+                        disabled={saving}
+                        title="Remove line item"
+                        type="button"
+                      >
+                        🗑
+                      </button>
+                    )}
+                  </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
 
@@ -520,10 +546,19 @@ const styles: Record<string, React.CSSProperties> = {
     boxSizing: 'border-box' as const,
   },
   // ─ Line items table ─
+  multiSupplierBanner: {
+    marginBottom: '12px',
+    padding: '8px 12px',
+    backgroundColor: '#eff6ff',
+    border: '1px solid #bfdbfe',
+    borderRadius: '8px',
+    color: '#1e40af',
+    fontSize: '0.8125rem',
+  },
   lineItemsContainer: {
     border: '1px solid #e5e7eb',
     borderRadius: '8px',
-    overflow: 'hidden',
+    overflow: 'visible',
   },
   lineItemHeader: {
     display: 'flex',
@@ -532,6 +567,7 @@ const styles: Record<string, React.CSSProperties> = {
     padding: '8px 12px',
     backgroundColor: '#f9fafb',
     borderBottom: '1px solid #e5e7eb',
+    borderRadius: '8px 8px 0 0',
     fontSize: '0.8125rem',
     color: '#374151',
   },
@@ -543,11 +579,26 @@ const styles: Record<string, React.CSSProperties> = {
     borderBottom: '1px solid #f3f4f6',
   },
   colPart: { flex: 3, minWidth: 0 },
-  colSku: { flex: 1, minWidth: '70px' },
+  colSku: { flex: 1, minWidth: '75px' },
+  colSupplier: { flex: 1, minWidth: '90px', overflow: 'hidden' },
   colQty: { width: '75px', flexShrink: 0 },
   colPrice: { width: '95px', flexShrink: 0 },
   colTotal: { width: '90px', flexShrink: 0, textAlign: 'right' as const },
   colActions: { width: '36px', flexShrink: 0, textAlign: 'center' as const },
+  supplierBadge: {
+    display: 'inline-block',
+    maxWidth: '100%',
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap' as const,
+    padding: '2px 8px',
+    borderRadius: '9999px',
+    backgroundColor: '#eff6ff',
+    border: '1px solid #bfdbfe',
+    color: '#1d4ed8',
+    fontSize: '0.75rem',
+    fontWeight: 600,
+  },
   inputSmall: {
     padding: '6px 8px',
     borderRadius: '6px',

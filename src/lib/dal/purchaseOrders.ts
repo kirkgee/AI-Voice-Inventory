@@ -4,6 +4,7 @@ import {
   onSnapshot, query, where, writeBatch, serverTimestamp,
   Unsubscribe, DocumentData, QuerySnapshot
 } from 'firebase/firestore';
+import { PersistedPOLineItem, stripUndefinedDeep } from '@/lib/purchaseOrders/poLineItemUtils';
 
 export interface PurchaseOrder {
   id: string;
@@ -12,6 +13,7 @@ export interface PurchaseOrder {
   expectedDeliveryDate?: string | Date;
   value?: number;
   supplier?: string;
+  items?: PersistedPOLineItem[];
   createdAt?: any;
   updatedAt?: any;
   [key: string]: any;
@@ -73,8 +75,9 @@ export async function getById(tenantId: string, id: string): Promise<PurchaseOrd
  * Creates a new PO.
  */
 export async function create(tenantId: string, data: Omit<PurchaseOrder, 'id' | 'tenantId'>): Promise<string> {
+  const sanitized = stripUndefinedDeep(data);
   const docRef = await addDoc(collection(db, COLLECTION_NAME), {
-    ...data,
+    ...sanitized,
     tenantId,
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
@@ -86,9 +89,10 @@ export async function create(tenantId: string, data: Omit<PurchaseOrder, 'id' | 
  * Updates an existing PO.
  */
 export async function update(tenantId: string, id: string, data: Partial<PurchaseOrder>): Promise<void> {
+  const sanitized = stripUndefinedDeep(data);
   const docRef = doc(db, COLLECTION_NAME, id);
   await updateDoc(docRef, {
-    ...data,
+    ...sanitized,
     updatedAt: serverTimestamp(),
   });
 }

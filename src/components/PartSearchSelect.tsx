@@ -1,7 +1,11 @@
 'use client';
 
-import React, { useState, useRef, useEffect, useCallback } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import { Part } from '@/lib/dal/parts';
+import {
+  filterPartsBySearch,
+  formatPartDisplayLabel,
+} from '@/lib/purchaseOrders/poLineItemUtils';
 
 export interface PartSearchSelectProps {
   parts: Part[];
@@ -18,7 +22,7 @@ export default function PartSearchSelect({
   onSelect,
   onAddNew,
   disabled = false,
-  placeholder = 'Search by SKU or description...',
+  placeholder = 'Search by SKU, supplier, or description...',
 }: PartSearchSelectProps) {
   const [searchText, setSearchText] = useState('');
   const [isOpen, setIsOpen] = useState(false);
@@ -29,18 +33,8 @@ export default function PartSearchSelect({
   // Find the currently selected part to display its label
   const selectedPart = parts.find(p => p.id === selectedPartId);
 
-  // Filter parts by search text
-  const filteredParts = searchText.trim()
-    ? parts.filter(p => {
-        const lower = searchText.toLowerCase();
-        return (
-          (p.sku?.toLowerCase().includes(lower)) ||
-          (p.lotNumber?.toLowerCase().includes(lower)) ||
-          (p.lots?.some(l => l.lotNumber?.toLowerCase().includes(lower))) ||
-          (p.description?.toLowerCase().includes(lower))
-        );
-      })
-    : parts;
+  // Filter parts by search text (supports SKU, supplier, description, lot, bin, and multi-term queries)
+  const filteredParts = filterPartsBySearch(parts, searchText);
 
   // Close dropdown when clicking outside
   useEffect(() => {
@@ -120,7 +114,7 @@ export default function PartSearchSelect({
   const displayValue = isOpen
     ? searchText
     : selectedPart
-      ? `${selectedPart.sku || 'No SKU'} — ${selectedPart.description || 'No description'}`
+      ? formatPartDisplayLabel(selectedPart)
       : '';
 
   return (
@@ -185,10 +179,12 @@ export default function PartSearchSelect({
                 )}
                 <span style={styles.optionDesc}>{part.description || 'No description'}</span>
                 {part.binName && (
-                  <span style={styles.optionSupplier}>Bin: {part.binName}</span>
+                  <span style={styles.optionBin}>Bin: {part.binName}</span>
                 )}
                 {part.supplier && (
-                  <span style={styles.optionSupplier}>{part.supplier}</span>
+                  <span style={styles.optionSupplier} title={`Supplier: ${part.supplier}`}>
+                    {part.supplier}
+                  </span>
                 )}
               </div>
             ))}
@@ -319,9 +315,19 @@ const styles: Record<string, React.CSSProperties> = {
     textOverflow: 'ellipsis',
     whiteSpace: 'nowrap',
   },
-  optionSupplier: {
-    color: '#9ca3af',
+  optionBin: {
+    color: '#6b7280',
     fontSize: '0.75rem',
+    flexShrink: 0,
+  },
+  optionSupplier: {
+    backgroundColor: '#eff6ff',
+    color: '#1d4ed8',
+    border: '1px solid #bfdbfe',
+    fontSize: '0.75rem',
+    fontWeight: 600,
+    padding: '2px 7px',
+    borderRadius: '9999px',
     flexShrink: 0,
   },
   addNewOption: {
