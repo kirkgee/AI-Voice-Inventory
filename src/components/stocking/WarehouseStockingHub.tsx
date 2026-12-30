@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { Part, LotRecord } from '@/lib/dal/parts';
 import { Partner } from '@/lib/dal/partners';
 import { Location, create as createLocation, update as updateLocation } from '@/lib/dal/locations';
@@ -21,6 +21,20 @@ import {
   generateLotNumber,
   generateBinSequence,
 } from '@/lib/stocking/barcodeUtils';
+import {
+  StorageMapDisplaySettings,
+  DEFAULT_STORAGE_MAP_SETTINGS,
+  MIN_BOX_WIDTH_PX,
+  MAX_BOX_WIDTH_PX,
+  BOX_WIDTH_STEP_PX,
+  STORAGE_MAP_WIDTH_PRESETS,
+  clampBoxWidth,
+  getBinCornerRadii,
+  getBinTileWidthStyle,
+  isDefaultStorageMapSettings,
+  loadStorageMapSettings,
+  saveStorageMapSettings,
+} from '@/lib/stocking/storageMapSettings';
 import WarehouseScanner from './WarehouseScanner';
 import PartPutawayView from './PartPutawayView';
 import BinPutawayView from './BinPutawayView';
@@ -115,6 +129,44 @@ export default function WarehouseStockingHub({
   const [customSubtitle, setCustomSubtitle] = useState('Warehouse Material / Batch');
   const [customBin, setCustomBin] = useState('A-101');
   const [customQty, setCustomQty] = useState(1);
+
+  // Storage Map Display Settings (Qty: label toggle, grid box width, corner shape)
+  const [mapSettings, setMapSettings] = useState<StorageMapDisplaySettings>(
+    DEFAULT_STORAGE_MAP_SETTINGS
+  );
+  const [widthInputDraft, setWidthInputDraft] = useState<string>(
+    String(DEFAULT_STORAGE_MAP_SETTINGS.boxWidthPx)
+  );
+  const [mapSettingsLoaded, setMapSettingsLoaded] = useState(false);
+
+  useEffect(() => {
+    const loaded = loadStorageMapSettings();
+    setMapSettings(loaded);
+    setWidthInputDraft(String(loaded.boxWidthPx));
+    setMapSettingsLoaded(true);
+  }, []);
+
+  useEffect(() => {
+    if (mapSettingsLoaded) {
+      saveStorageMapSettings(mapSettings);
+    }
+  }, [mapSettings, mapSettingsLoaded]);
+
+  const updateBoxWidth = (nextWidth: number) => {
+    const clamped = clampBoxWidth(nextWidth);
+    setMapSettings((prev) => ({ ...prev, boxWidthPx: clamped }));
+    setWidthInputDraft(String(clamped));
+  };
+
+  const binCornerRadii = useMemo(
+    () => getBinCornerRadii(mapSettings.cornerShape),
+    [mapSettings.cornerShape]
+  );
+
+  const binTileWidthStyle = useMemo(
+    () => getBinTileWidthStyle(mapSettings.boxWidthPx),
+    [mapSettings.boxWidthPx]
+  );
 
   // Handle Barcode or QR Code Scan
   const handleScanResolved = (rawCode: string) => {
@@ -677,6 +729,188 @@ export default function WarehouseStockingHub({
             </div>
           </div>
 
+          {/* Storage Map Display Controls Toolbar */}
+          <div style={styles.mapControlsBar} aria-label="Storage Map display controls">
+            {/* Qty: Label Visibility Toggle */}
+            <div style={styles.mapControlGroup}>
+              <span style={styles.mapControlLabel}>Qty: Label</span>
+              <div
+                style={styles.segmentedControl}
+                role="group"
+                aria-label="Toggle Qty label visibility"
+              >
+                <button
+                  type="button"
+                  aria-pressed={mapSettings.showQtyLabel}
+                  style={{
+                    ...styles.segmentedBtn,
+                    ...(mapSettings.showQtyLabel ? styles.segmentedBtnActive : {}),
+                  }}
+                  onClick={() =>
+                    setMapSettings((prev) => ({ ...prev, showQtyLabel: true }))
+                  }
+                >
+                  Show
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={!mapSettings.showQtyLabel}
+                  style={{
+                    ...styles.segmentedBtn,
+                    ...(!mapSettings.showQtyLabel ? styles.segmentedBtnActive : {}),
+                  }}
+                  onClick={() =>
+                    setMapSettings((prev) => ({ ...prev, showQtyLabel: false }))
+                  }
+                >
+                  Hide
+                </button>
+              </div>
+            </div>
+
+            {/* Grid Box Width Control */}
+            <div style={styles.mapControlGroup}>
+              <label htmlFor="storage-map-box-width-slider" style={styles.mapControlLabel}>
+                Box Width
+              </label>
+              <div style={styles.widthControlRow}>
+                <div
+                  style={styles.segmentedControl}
+                  role="group"
+                  aria-label="Grid box width presets"
+                >
+                  {STORAGE_MAP_WIDTH_PRESETS.map((preset) => {
+                    const isActive = mapSettings.boxWidthPx === preset.widthPx;
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        title={`Set box width to ${preset.widthPx}px`}
+                        aria-pressed={isActive}
+                        style={{
+                          ...styles.segmentedBtn,
+                          ...(isActive ? styles.segmentedBtnActive : {}),
+                        }}
+                        onClick={() => updateBoxWidth(preset.widthPx)}
+                      >
+                        {preset.label}
+                      </button>
+                    );
+                  })}
+                </div>
+                <input
+                  id="storage-map-box-width-slider"
+                  type="range"
+                  min={MIN_BOX_WIDTH_PX}
+                  max={MAX_BOX_WIDTH_PX}
+                  step={BOX_WIDTH_STEP_PX}
+                  value={mapSettings.boxWidthPx}
+                  aria-label="Grid box width in pixels"
+                  onChange={(e) => updateBoxWidth(Number(e.target.value))}
+                  style={styles.widthSlider}
+                />
+                <div style={styles.widthNumberWrap}>
+                  <input
+                    type="number"
+                    min={MIN_BOX_WIDTH_PX}
+                    max={MAX_BOX_WIDTH_PX}
+                    step={BOX_WIDTH_STEP_PX}
+                    value={widthInputDraft}
+                    aria-label="Grid box width exact pixels"
+                    onChange={(e) => {
+                      const raw = e.target.value;
+                      setWidthInputDraft(raw);
+                      const parsed = Number(raw);
+                      if (
+                        raw.trim() !== '' &&
+                        Number.isFinite(parsed) &&
+                        parsed >= MIN_BOX_WIDTH_PX &&
+                        parsed <= MAX_BOX_WIDTH_PX
+                      ) {
+                        setMapSettings((prev) => ({
+                          ...prev,
+                          boxWidthPx: clampBoxWidth(parsed),
+                        }));
+                      }
+                    }}
+                    onBlur={() => {
+                      const parsed = Number(widthInputDraft);
+                      updateBoxWidth(
+                        widthInputDraft.trim() === '' || !Number.isFinite(parsed)
+                          ? mapSettings.boxWidthPx
+                          : parsed
+                      );
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        const parsed = Number(widthInputDraft);
+                        updateBoxWidth(
+                          widthInputDraft.trim() === '' || !Number.isFinite(parsed)
+                            ? mapSettings.boxWidthPx
+                            : parsed
+                        );
+                      }
+                    }}
+                    style={styles.widthNumberInput}
+                  />
+                  <span style={styles.widthUnitSuffix}>px</span>
+                </div>
+              </div>
+            </div>
+
+            {/* Grid Box Corner Shape Toggle */}
+            <div style={styles.mapControlGroup}>
+              <span style={styles.mapControlLabel}>Box Corners</span>
+              <div
+                style={styles.segmentedControl}
+                role="group"
+                aria-label="Grid box corner shape"
+              >
+                <button
+                  type="button"
+                  aria-pressed={mapSettings.cornerShape === 'square'}
+                  style={{
+                    ...styles.segmentedBtn,
+                    ...(mapSettings.cornerShape === 'square' ? styles.segmentedBtnActive : {}),
+                  }}
+                  onClick={() =>
+                    setMapSettings((prev) => ({ ...prev, cornerShape: 'square' }))
+                  }
+                >
+                  <span style={styles.cornerIconSquare} aria-hidden="true" />
+                  Square
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={mapSettings.cornerShape === 'rounded'}
+                  style={{
+                    ...styles.segmentedBtn,
+                    ...(mapSettings.cornerShape === 'rounded' ? styles.segmentedBtnActive : {}),
+                  }}
+                  onClick={() =>
+                    setMapSettings((prev) => ({ ...prev, cornerShape: 'rounded' }))
+                  }
+                >
+                  <span style={styles.cornerIconRounded} aria-hidden="true" />
+                  Rounded
+                </button>
+              </div>
+            </div>
+
+            {!isDefaultStorageMapSettings(mapSettings) && (
+              <button
+                type="button"
+                style={styles.resetMapControlsBtn}
+                onClick={() => {
+                  setMapSettings({ ...DEFAULT_STORAGE_MAP_SETTINGS });
+                  setWidthInputDraft(String(DEFAULT_STORAGE_MAP_SETTINGS.boxWidthPx));
+                }}
+              >
+                ↺ Reset
+              </button>
+            )}
+          </div>
+
           {locations.length === 0 ? (
             <div style={styles.noLocationsCard}>
               <h4>No storage locations set up yet</h4>
@@ -786,6 +1020,8 @@ export default function WarehouseStockingHub({
                             key={bIdx}
                             style={{
                               ...styles.binTile,
+                              ...binTileWidthStyle,
+                              borderRadius: binCornerRadii.tileBorderRadius,
                               ...(partsInBin.length > 0 ? styles.binTileOccupied : {}),
                               ...(hasLowStock ? styles.binTileLowStock : {}),
                             }}
@@ -797,10 +1033,13 @@ export default function WarehouseStockingHub({
                           >
                             <div style={styles.binTileTop}>
                               <span style={styles.binTileName}>🗄️ {binName}</span>
-                              <div style={{ display: 'flex', gap: '4px' }}>
+                              <div style={{ display: 'flex', gap: '4px', flexShrink: 0 }}>
                                 <button
                                   type="button"
-                                  style={styles.binTileActionBtn}
+                                  style={{
+                                    ...styles.binTileActionBtn,
+                                    borderRadius: binCornerRadii.controlBorderRadius,
+                                  }}
                                   title="Create & stock a new Part + Lot directly in this bin"
                                   onClick={(e) => {
                                     e.stopPropagation();
@@ -836,9 +1075,11 @@ export default function WarehouseStockingHub({
                               <span>
                                 <strong>{partsInBin.length}</strong> {partsInBin.length === 1 ? 'SKU' : 'SKUs'}
                               </span>
-                              <span>
-                                <strong>{totalUnits}</strong> units
-                              </span>
+                              {mapSettings.showQtyLabel && (
+                                <span>
+                                  Qty: <strong>{totalUnits}</strong>
+                                </span>
+                              )}
                             </div>
 
                             {/* Obvious Part # and Lot # Preview Pills inside the Storage Map Tile */}
@@ -847,7 +1088,10 @@ export default function WarehouseStockingHub({
                                 {partsInBin.slice(0, 3).map((p) => (
                                   <div
                                     key={p.id}
-                                    style={styles.binPartChip}
+                                    style={{
+                                      ...styles.binPartChip,
+                                      borderRadius: binCornerRadii.chipBorderRadius,
+                                    }}
                                     onClick={(e) => {
                                       e.stopPropagation();
                                       setSelectedPart(p);
@@ -858,7 +1102,11 @@ export default function WarehouseStockingHub({
                                   >
                                     <div style={styles.binPartChipHeader}>
                                       <span style={styles.binPartChipSku}>{p.sku}</span>
-                                      <span style={styles.binPartChipQty}>×{p.quantity ?? 0}</span>
+                                      {mapSettings.showQtyLabel && (
+                                        <span style={styles.binPartChipQty}>
+                                          Qty: {p.quantity ?? 0}
+                                        </span>
+                                      )}
                                     </div>
                                     {p.lotNumber && (
                                       <div style={styles.binPartChipLot}>
@@ -1737,10 +1985,123 @@ const styles: Record<string, React.CSSProperties> = {
     border: '1px solid #cbd5e1',
     fontSize: '0.875rem',
   },
+  mapControlsBar: {
+    display: 'flex',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: '14px 20px',
+    backgroundColor: '#ffffff',
+    padding: '12px 16px',
+    borderRadius: '10px',
+    border: '1px solid #e2e8f0',
+  },
+  mapControlGroup: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: '8px',
+    flexWrap: 'wrap',
+  },
+  mapControlLabel: {
+    fontSize: '0.75rem',
+    fontWeight: 700,
+    color: '#475569',
+    textTransform: 'uppercase',
+    letterSpacing: '0.03em',
+    whiteSpace: 'nowrap',
+  },
+  segmentedControl: {
+    display: 'inline-flex',
+    gap: '2px',
+    backgroundColor: '#e2e8f0',
+    padding: '3px',
+    borderRadius: '7px',
+  },
+  segmentedBtn: {
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: '5px',
+    padding: '5px 10px',
+    border: 'none',
+    borderRadius: '5px',
+    backgroundColor: 'transparent',
+    color: '#475569',
+    fontSize: '0.78rem',
+    fontWeight: 600,
+    cursor: 'pointer',
+    transition: 'all 0.12s ease',
+    whiteSpace: 'nowrap',
+  },
+  segmentedBtnActive: {
+    backgroundColor: '#ffffff',
+    color: '#1d4ed8',
+    boxShadow: '0 1px 2px rgba(15, 23, 42, 0.1)',
+  },
+  widthControlRow: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: '8px',
+    flexWrap: 'wrap',
+  },
+  widthSlider: {
+    width: '120px',
+    accentColor: '#2563eb',
+    cursor: 'pointer',
+  },
+  widthNumberWrap: {
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: '4px',
+    backgroundColor: '#f8fafc',
+    border: '1px solid #cbd5e1',
+    borderRadius: '6px',
+    padding: '2px 7px',
+  },
+  widthNumberInput: {
+    width: '50px',
+    border: 'none',
+    backgroundColor: 'transparent',
+    fontSize: '0.8rem',
+    fontWeight: 700,
+    color: '#0f172a',
+    textAlign: 'right',
+    outline: 'none',
+  },
+  widthUnitSuffix: {
+    fontSize: '0.72rem',
+    color: '#64748b',
+    fontWeight: 600,
+  },
+  cornerIconSquare: {
+    display: 'inline-block',
+    width: '10px',
+    height: '10px',
+    border: '2px solid currentColor',
+    borderRadius: '0px',
+  },
+  cornerIconRounded: {
+    display: 'inline-block',
+    width: '10px',
+    height: '10px',
+    border: '2px solid currentColor',
+    borderRadius: '3px',
+  },
+  resetMapControlsBtn: {
+    marginLeft: 'auto',
+    padding: '5px 10px',
+    backgroundColor: '#f8fafc',
+    border: '1px solid #cbd5e1',
+    borderRadius: '6px',
+    fontSize: '0.75rem',
+    fontWeight: 600,
+    color: '#475569',
+    cursor: 'pointer',
+    whiteSpace: 'nowrap',
+  },
   binsGrid: {
-    display: 'grid',
-    gridTemplateColumns: 'repeat(auto-fill, minmax(210px, 1fr))',
+    display: 'flex',
+    flexWrap: 'wrap',
     gap: '12px',
+    alignItems: 'stretch',
   },
   binTile: {
     backgroundColor: '#f8fafc',
@@ -1752,6 +2113,8 @@ const styles: Record<string, React.CSSProperties> = {
     display: 'flex',
     flexDirection: 'column',
     gap: '6px',
+    boxSizing: 'border-box',
+    minWidth: 0,
   },
   binTileOccupied: {
     backgroundColor: '#ffffff',
@@ -1765,11 +2128,16 @@ const styles: Record<string, React.CSSProperties> = {
     display: 'flex',
     justifyContent: 'space-between',
     alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: '4px',
   },
   binTileName: {
     fontWeight: 800,
     fontSize: '0.95rem',
     color: '#0f172a',
+    minWidth: 0,
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
   },
   binTileActionBtn: {
     padding: '2px 6px',
@@ -1791,6 +2159,8 @@ const styles: Record<string, React.CSSProperties> = {
   binTileStats: {
     display: 'flex',
     justifyContent: 'space-between',
+    gap: '6px',
+    flexWrap: 'wrap',
     fontSize: '0.75rem',
     color: '#475569',
     paddingBottom: '4px',
@@ -1808,25 +2178,35 @@ const styles: Record<string, React.CSSProperties> = {
     borderRadius: '6px',
     padding: '4px 6px',
     fontSize: '0.75rem',
+    minWidth: 0,
   },
   binPartChipHeader: {
     display: 'flex',
     justifyContent: 'space-between',
     alignItems: 'center',
+    gap: '4px',
+    flexWrap: 'wrap',
   },
   binPartChipSku: {
     fontWeight: 700,
     color: '#0f172a',
+    minWidth: 0,
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
   },
   binPartChipQty: {
     fontWeight: 700,
     color: '#1d4ed8',
+    whiteSpace: 'nowrap',
   },
   binPartChipLot: {
     fontFamily: 'monospace',
     fontSize: '0.6875rem',
     color: '#475569',
     marginTop: '1px',
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
   },
   morePartsHint: {
     fontSize: '0.6875rem',

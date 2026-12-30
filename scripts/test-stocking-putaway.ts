@@ -18,6 +18,16 @@ import {
   generateBinSequence,
 } from '../src/lib/stocking/barcodeUtils';
 import { calculatePartMetrics } from '../src/lib/stocking/inventoryMetrics';
+import {
+  DEFAULT_STORAGE_MAP_SETTINGS,
+  MIN_BOX_WIDTH_PX,
+  MAX_BOX_WIDTH_PX,
+  clampBoxWidth,
+  normalizeStorageMapSettings,
+  getBinCornerRadii,
+  getBinTileWidthStyle,
+  isDefaultStorageMapSettings,
+} from '../src/lib/stocking/storageMapSettings';
 import { Part } from '../src/lib/dal/parts';
 import { Location } from '../src/lib/dal/locations';
 import { PurchaseOrder } from '../src/lib/dal/purchaseOrders';
@@ -304,6 +314,63 @@ async function runTests() {
   // Verify scanning the newly assigned lot number resolves part-003
   const scanNewLot = resolveScanCode(generatedBatchLot, updatedPartsList, mockLocations);
   assert(scanNewLot.type === 'part' && scanNewLot.matchedPart?.id === 'part-003', 'Newly putaway lot number scans and resolves to part-003');
+
+  console.log('\n--- 6. Testing Storage Map Display Settings (Qty Toggle, Box Width, Corner Shape) ---');
+
+  assert(
+    DEFAULT_STORAGE_MAP_SETTINGS.showQtyLabel === true &&
+      DEFAULT_STORAGE_MAP_SETTINGS.boxWidthPx === 210 &&
+      DEFAULT_STORAGE_MAP_SETTINGS.cornerShape === 'rounded',
+    'Default Storage Map settings show Qty label, 210px width, rounded corners'
+  );
+  assert(clampBoxWidth(50) === MIN_BOX_WIDTH_PX, `Clamps width below min to ${MIN_BOX_WIDTH_PX}px`);
+  assert(clampBoxWidth(999) === MAX_BOX_WIDTH_PX, `Clamps width above max to ${MAX_BOX_WIDTH_PX}px`);
+  assert(clampBoxWidth(Number.NaN) === 210, 'Falls back to default width on NaN');
+  assert(clampBoxWidth(255.6) === 256, 'Rounds fractional box widths');
+
+  const normalizedCustom = normalizeStorageMapSettings({
+    showQtyLabel: false,
+    boxWidthPx: 280,
+    cornerShape: 'square',
+  });
+  assert(
+    normalizedCustom.showQtyLabel === false &&
+      normalizedCustom.boxWidthPx === 280 &&
+      normalizedCustom.cornerShape === 'square',
+    'Normalizes valid custom Storage Map settings'
+  );
+  assert(!isDefaultStorageMapSettings(normalizedCustom), 'Detects non-default Storage Map settings');
+
+  const normalizedInvalid = normalizeStorageMapSettings({
+    showQtyLabel: 'yes',
+    boxWidthPx: 9000,
+    cornerShape: 'hexagon',
+  });
+  assert(
+    normalizedInvalid.showQtyLabel === true &&
+      normalizedInvalid.boxWidthPx === MAX_BOX_WIDTH_PX &&
+      normalizedInvalid.cornerShape === 'rounded',
+    'Safely normalizes invalid/corrupted settings payload'
+  );
+
+  const squareRadii = getBinCornerRadii('square');
+  assert(
+    squareRadii.tileBorderRadius === '0px' &&
+      squareRadii.chipBorderRadius === '0px' &&
+      squareRadii.controlBorderRadius === '0px',
+    'Square corner shape produces 0px radii'
+  );
+  const roundedRadii = getBinCornerRadii('rounded');
+  assert(
+    roundedRadii.tileBorderRadius === '10px' && roundedRadii.chipBorderRadius === '6px',
+    'Rounded corner shape produces rounded radii'
+  );
+
+  const widthStyle = getBinTileWidthStyle(150);
+  assert(
+    widthStyle.width === '150px' && widthStyle.maxWidth === '100%',
+    'Generates clamped exact-width flex tile style'
+  );
 
   console.log('\n🎉 ALL STOCKING, LOT TRACEABILITY & PUTAWAY TESTS PASSED SUCCESSFULLY!\n');
 }
