@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useTransition } from 'react';
 import { Part, LotRecord } from '@/lib/dal/parts';
 import { Partner } from '@/lib/dal/partners';
 import { Location, create as createLocation, update as updateLocation } from '@/lib/dal/locations';
@@ -57,6 +57,14 @@ export default function WarehouseStockingHub({
   onOpenNonPOLog,
 }: WarehouseStockingHubProps) {
   const [activeTab, setActiveTab] = useState<SubTab>('scan_putaway');
+  const [, startTabTransition] = useTransition();
+  const [showAllPrintBins, setShowAllPrintBins] = useState(false);
+
+  const switchTab = (nextTab: SubTab) => {
+    startTabTransition(() => {
+      setActiveTab(nextTab);
+    });
+  };
 
   // Real-time Firestore Subscriptions
   const {
@@ -279,6 +287,44 @@ export default function WarehouseStockingHub({
     }
   };
 
+  // Pre-index parts by location and (location, bin) in a single O(N) pass for O(1) Storage Map rendering
+  const { partsByLocationMap, partsByLocationBinMap } = useMemo(() => {
+    const byLoc = new Map<string, Part[]>();
+    const byLocBin = new Map<string, Part[]>();
+    for (let i = 0; i < parts.length; i++) {
+      const p = parts[i];
+      if (!p.locationId) continue;
+      let locArr = byLoc.get(p.locationId);
+      if (!locArr) {
+        locArr = [];
+        byLoc.set(p.locationId, locArr);
+      }
+      locArr.push(p);
+
+      if (p.binName) {
+        const binKey = `${p.locationId}::${p.binName.toLowerCase()}`;
+        let binArr = byLocBin.get(binKey);
+        if (!binArr) {
+          binArr = [];
+          byLocBin.set(binKey, binArr);
+        }
+        binArr.push(p);
+      }
+    }
+    return { partsByLocationMap: byLoc, partsByLocationBinMap: byLocBin };
+  }, [parts]);
+
+  // Precompute flat bin list for Print Station so we don't recompute on every render
+  const allPrintStationBins = useMemo(() => {
+    const list: { loc: Location; binName: string }[] = [];
+    for (const loc of locations) {
+      for (const binName of extractBinNamesFromLocation(loc)) {
+        list.push({ loc, binName });
+      }
+    }
+    return list;
+  }, [locations]);
+
   // Parts waiting for putaway (unassigned location)
   const unassignedParts = useMemo(() => {
     return parts.filter((p) => !p.locationId || !p.binName);
@@ -362,7 +408,7 @@ export default function WarehouseStockingHub({
               ...styles.tabBtn,
               ...(activeTab === 'scan_putaway' ? styles.tabBtnActive : {}),
             }}
-            onClick={() => setActiveTab('scan_putaway')}
+            onClick={() => switchTab('scan_putaway')}
           >
             🎯 Scan, Receive &amp; Putaway
           </button>
@@ -372,7 +418,7 @@ export default function WarehouseStockingHub({
               ...styles.tabBtn,
               ...(activeTab === 'non_po_invoice' ? styles.tabBtnActiveNonPo : {}),
             }}
-            onClick={() => setActiveTab('non_po_invoice')}
+            onClick={() => switchTab('non_po_invoice')}
           >
             📸 Open Non-PO Invoice
           </button>
@@ -382,7 +428,7 @@ export default function WarehouseStockingHub({
               ...styles.tabBtn,
               ...(activeTab === 'browse_bins' ? styles.tabBtnActive : {}),
             }}
-            onClick={() => setActiveTab('browse_bins')}
+            onClick={() => switchTab('browse_bins')}
           >
             🗺️ Storage Map &amp; Bins ({locations.length})
           </button>
@@ -392,7 +438,7 @@ export default function WarehouseStockingHub({
               ...styles.tabBtn,
               ...(activeTab === 'print_station' ? styles.tabBtnActive : {}),
             }}
-            onClick={() => setActiveTab('print_station')}
+            onClick={() => switchTab('print_station')}
           >
             🏷️ Barcode / QR &amp; Lot Labels
           </button>
@@ -927,7 +973,7 @@ export default function WarehouseStockingHub({
             <div style={styles.locationsList}>
               {locations.map((loc) => {
                 const binList = extractBinNamesFromLocation(loc);
-                const partsInLoc = parts.filter((p) => p.locationId === loc.id);
+                const partsInLoc = partsByLocationMap.get(loc.id) || [];
                 return (
                   <div key={loc.id} style={styles.locationCard}>
                     <div style={styles.locCardTop}>
@@ -1002,11 +1048,8 @@ export default function WarehouseStockingHub({
                     {/* Visual Storage Map Bins Grid */}
                     <div style={styles.binsGrid}>
                       {binList.map((binName, bIdx) => {
-                        const partsInBin = parts.filter(
-                          (p) =>
-                            p.locationId === loc.id &&
-                            p.binName?.toLowerCase() === binName.toLowerCase()
-                        );
+                        const partsInBin =
+                          partsByLocationBinMap.get(`${loc.id}::${binName.toLowerCase()}`) || [];
                         const totalUnits = partsInBin.reduce(
                           (acc, p) => acc + (p.quantity || 0),
                           0
@@ -1383,35 +1426,47 @@ export default function WarehouseStockingHub({
 
               {/* Print Bin Label Section */}
               <div style={styles.stationCol}>
-                <h4 style={styles.stationColTitle}>🏷️ Shelf / Bin Labels</h4>
+                <h4 style={styles.stationColTitle}>
+                  🏷️ Shelf / Bin Labels ({allPrintStationBins.length})
+                </h4>
                 <div style={styles.quickItemList}>
-                  {locations.flatMap((loc) =>
-                    extractBinNamesFromLocation(loc).map((binName, idx) => (
-                      <div key={`${loc.id}-${idx}`} style={styles.quickItemRow}>
-                        <div>
-                          <strong>{binName}</strong>
-                          <div style={styles.quickItemSub}>Location: {loc.name || loc.id}</div>
-                        </div>
-                        <button
-                          type="button"
-                          style={styles.quickPrintBtn}
-                          onClick={() =>
-                            setPrintModalData({
-                              type: 'bin',
-                              title: `BIN: ${binName}`,
-                              subtitle: `Location: ${loc.name || loc.id}`,
-                              barcodeValue: formatBinBarcodeString(binName),
-                              qrValue: formatBinQRString(loc.id, binName),
-                              locationName: loc.name || loc.id,
-                              binName,
-                              tenantId,
-                            })
-                          }
-                        >
-                          Print Bin
-                        </button>
+                  {(showAllPrintBins
+                    ? allPrintStationBins
+                    : allPrintStationBins.slice(0, 40)
+                  ).map(({ loc, binName }, idx) => (
+                    <div key={`${loc.id}-${binName}-${idx}`} style={styles.quickItemRow}>
+                      <div>
+                        <strong>{binName}</strong>
+                        <div style={styles.quickItemSub}>Location: {loc.name || loc.id}</div>
                       </div>
-                    ))
+                      <button
+                        type="button"
+                        style={styles.quickPrintBtn}
+                        onClick={() =>
+                          setPrintModalData({
+                            type: 'bin',
+                            title: `BIN: ${binName}`,
+                            subtitle: `Location: ${loc.name || loc.id}`,
+                            barcodeValue: formatBinBarcodeString(binName),
+                            qrValue: formatBinQRString(loc.id, binName),
+                            locationName: loc.name || loc.id,
+                            binName,
+                            tenantId,
+                          })
+                        }
+                      >
+                        Print Bin
+                      </button>
+                    </div>
+                  ))}
+                  {!showAllPrintBins && allPrintStationBins.length > 40 && (
+                    <button
+                      type="button"
+                      style={styles.quickPrintBtn}
+                      onClick={() => setShowAllPrintBins(true)}
+                    >
+                      Show all {allPrintStationBins.length} bins...
+                    </button>
                   )}
                 </div>
               </div>

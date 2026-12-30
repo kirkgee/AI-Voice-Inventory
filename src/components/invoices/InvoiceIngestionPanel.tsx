@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useRef, useMemo } from 'react';
+import React, { useState, useRef, useMemo, useEffect } from 'react';
 import { Part } from '@/lib/dal/parts';
 import { Partner } from '@/lib/dal/partners';
 import { Location } from '@/lib/dal/locations';
@@ -39,51 +39,66 @@ export interface InvoiceIngestionPanelProps {
 }
 
 /**
- * Compresses an uploaded/captured image file using an offscreen HTMLCanvasElement.
+ * Decodes an uploaded/captured image file ONCE and produces compressed JPEG variants
+ * while explicitly releasing offscreen canvas bitmap memory to avoid mobile/tab OOM crashes.
  */
-async function compressImageFile(
-  file: File,
-  maxDimension: number,
-  quality: number
-): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onerror = () => reject(new Error('Failed to read image file.'));
-    reader.onload = () => {
-      const dataUrl = String(reader.result || '');
-      if (!file.type.startsWith('image/')) {
-        resolve(dataUrl);
-        return;
-      }
+async function compressImageVariants(
+  file: File
+): Promise<{ analysisDataUrl: string; archiveDataUrl: string }> {
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('decode_failed'));
+      el.src = objectUrl;
+    });
 
-      const img = new Image();
-      img.onerror = () => resolve(dataUrl); // fallback to raw dataUrl if decode fails (e.g. HEIC)
-      img.onload = () => {
-        let { width, height } = img;
-        if (width > maxDimension || height > maxDimension) {
-          if (width >= height) {
-            height = Math.round((height * maxDimension) / width);
-            width = maxDimension;
-          } else {
-            width = Math.round((width * maxDimension) / height);
-            height = maxDimension;
-          }
+    const renderVariant = (maxDimension: number, quality: number): string => {
+      let { naturalWidth: width, naturalHeight: height } = img;
+      if (width > maxDimension || height > maxDimension) {
+        if (width >= height) {
+          height = Math.round((height * maxDimension) / width);
+          width = maxDimension;
+        } else {
+          width = Math.round((width * maxDimension) / height);
+          height = maxDimension;
         }
-        const canvas = document.createElement('canvas');
-        canvas.width = width;
-        canvas.height = height;
+      }
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, width);
+      canvas.height = Math.max(1, height);
+      try {
         const ctx = canvas.getContext('2d');
-        if (!ctx) {
-          resolve(dataUrl);
-          return;
-        }
-        ctx.drawImage(img, 0, 0, width, height);
-        resolve(canvas.toDataURL('image/jpeg', quality));
-      };
-      img.src = dataUrl;
+        if (!ctx) return '';
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        return canvas.toDataURL('image/jpeg', quality);
+      } finally {
+        // Release GPU/bitmap backing store immediately
+        canvas.width = 0;
+        canvas.height = 0;
+      }
     };
-    reader.readAsDataURL(file);
-  });
+
+    const analysisDataUrl = renderVariant(1600, 0.82);
+    let archiveDataUrl = renderVariant(900, 0.65);
+    if (archiveDataUrl.length > 260_000) {
+      archiveDataUrl = renderVariant(680, 0.52);
+    }
+
+    return { analysisDataUrl, archiveDataUrl };
+  } catch {
+    // Fallback to raw DataURL if browser cannot decode image (e.g. HEIC)
+    const fallbackUrl = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onerror = () => reject(new Error('Failed to read image file.'));
+      reader.onload = () => resolve(String(reader.result || ''));
+      reader.readAsDataURL(file);
+    });
+    return { analysisDataUrl: fallbackUrl, archiveDataUrl: fallbackUrl };
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
 }
 
 function createBlankExtractedLine(existingParts: Part[]): ExtractedInvoiceLineItem {
@@ -117,6 +132,14 @@ export default function InvoiceIngestionPanel({
 }: InvoiceIngestionPanelProps) {
   const cameraInputRef = useRef<HTMLInputElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const isMountedRef = useRef(true);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
 
   // Capture / upload state
   const [invoiceFileName, setInvoiceFileName] = useState<string>('');
@@ -263,13 +286,11 @@ export default function InvoiceIngestionPanel({
         // PDFs aren't stored inline as JPEG thumbnails; keep filename reference
         setInvoiceArchiveDataUrl('');
       } else {
-        // Produce high-clarity version for OCR + compact archival JPEG (<220KB) for Firestore event record
-        analysisDataUrl = await compressImageFile(file, 1600, 0.82);
-        let archiveUrl = await compressImageFile(file, 900, 0.65);
-        if (archiveUrl.length > 260_000) {
-          archiveUrl = await compressImageFile(file, 680, 0.52);
-        }
-        setInvoiceArchiveDataUrl(archiveUrl);
+        // Produce high-clarity version for OCR + compact archival JPEG (<220KB) from a single decode
+        const variants = await compressImageVariants(file);
+        if (!isMountedRef.current) return;
+        analysisDataUrl = variants.analysisDataUrl;
+        setInvoiceArchiveDataUrl(variants.archiveDataUrl);
       }
 
       const res = await fetch('/api/invoices/parse', {
@@ -283,6 +304,7 @@ export default function InvoiceIngestionPanel({
       });
 
       const json: InvoiceParseApiResponse = await res.json();
+      if (!isMountedRef.current) return;
 
       if (!res.ok || !json.success) {
         throw new Error(json.error || 'Failed to parse invoice.');
@@ -301,6 +323,7 @@ export default function InvoiceIngestionPanel({
       }
     } catch (err: any) {
       console.error('Invoice upload/parse failed:', err);
+      if (!isMountedRef.current) return;
       setParseNotice({
         type: 'warning',
         text: `${err?.message || 'Could not auto-extract invoice.'} Photo attached — you can fill in or paste the invoice details below.`,
@@ -309,7 +332,9 @@ export default function InvoiceIngestionPanel({
         applyParsedData(normalizeParsedInvoiceData({}, parts));
       }
     } finally {
-      setParsing(false);
+      if (isMountedRef.current) {
+        setParsing(false);
+      }
     }
   };
 

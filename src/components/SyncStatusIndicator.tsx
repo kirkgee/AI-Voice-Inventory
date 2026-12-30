@@ -30,11 +30,14 @@ export default function SyncStatusIndicator({ compact = false }: SyncStatusIndic
   const [timeStr, setTimeStr] = useState(getRelativeTimeString(lastOnlineAt));
 
   useEffect(() => {
+    // Avoid background interval re-renders when relative timestamp isn't visible
+    if (compact || !expanded) return;
+    setTimeStr(getRelativeTimeString(lastOnlineAt));
     const timer = setInterval(() => {
       setTimeStr(getRelativeTimeString(lastOnlineAt));
     }, 10000);
     return () => clearInterval(timer);
-  }, [lastOnlineAt]);
+  }, [lastOnlineAt, compact, expanded]);
 
   let statusColor = '#22c55e'; // green
   let statusText = 'Synced';

@@ -1,14 +1,11 @@
-import { useState, useEffect, useMemo } from 'react';
-import { 
-  collection, 
-  query, 
-  where, 
-  onSnapshot, 
-  QueryConstraint,
-  getFirestore,
-  Timestamp,
-  FirestoreError
-} from 'firebase/firestore';
+import { useState, useEffect, useMemo, useRef } from 'react';
+import { QueryConstraint } from 'firebase/firestore';
+import { db } from '@/lib/firebaseClient';
+import {
+  buildCollectionCacheKey,
+  CollectionCacheSnapshot,
+  firestoreCollectionCache,
+} from '@/lib/firestoreCollectionCache';
 
 export interface UseFirestoreCollectionOptions {
   collectionName: string;
@@ -25,101 +22,86 @@ export interface UseFirestoreCollectionReturn<T> {
   hasPendingWrites: boolean;
 }
 
-/**
- * Helper to recursively sanitize Firestore Timestamps to ISO strings.
- */
-function sanitizeData(data: any): any {
-  if (data === null || data === undefined) return data;
-  
-  if (data instanceof Timestamp) {
-    return data.toDate().toISOString();
+const EMPTY_CONSTRAINTS: QueryConstraint[] = [];
+
+function serializeConstraints(constraints: QueryConstraint[]): string {
+  if (!constraints || constraints.length === 0) return '';
+  try {
+    return JSON.stringify(constraints);
+  } catch {
+    return String(constraints.length);
   }
-  
-  if (Array.isArray(data)) {
-    return data.map(item => sanitizeData(item));
-  }
-  
-  if (typeof data === 'object') {
-    const sanitized: any = {};
-    for (const key of Object.keys(data)) {
-      sanitized[key] = sanitizeData(data[key]);
-    }
-    return sanitized;
-  }
-  
-  return data;
 }
 
+const EMPTY_SNAPSHOT: CollectionCacheSnapshot<any> = {
+  data: [],
+  loading: false,
+  error: null,
+  fromCache: false,
+  hasPendingWrites: false,
+};
+
 /**
- * A reusable React hook for subscribing to any Firestore collection with offline support.
+ * Reusable React hook for subscribing to any Firestore collection with
+ * shared reference-counted listeners, incremental updates, and rapid-navigation
+ * caching so screen switches stay instant and never thrash IndexedDB.
  */
 export function useFirestoreCollection<T>({
   collectionName,
   tenantId,
-  queryConstraints = [],
-  enabled = true
+  queryConstraints = EMPTY_CONSTRAINTS,
+  enabled = true,
 }: UseFirestoreCollectionOptions): UseFirestoreCollectionReturn<T> {
-  const [data, setData] = useState<T[]>([]);
-  const [loading, setLoading] = useState<boolean>(true);
-  const [error, setError] = useState<Error | null>(null);
-  const [fromCache, setFromCache] = useState<boolean>(false);
-  const [hasPendingWrites, setHasPendingWrites] = useState<boolean>(false);
+  const constraintKey = useMemo(
+    () => serializeConstraints(queryConstraints),
+    [queryConstraints]
+  );
 
-  // Memoize constraints so we don't cause infinite renders
-  const memoizedConstraints = useMemo(() => queryConstraints, [JSON.stringify(queryConstraints)]);
+  // Keep latest constraints array in a ref tied to constraintKey stability
+  const constraintsRef = useRef<QueryConstraint[]>(queryConstraints);
+  constraintsRef.current = queryConstraints;
+
+  const cacheKey = useMemo(
+    () => buildCollectionCacheKey(collectionName, tenantId, constraintKey),
+    [collectionName, tenantId, constraintKey]
+  );
+
+  const [snapshot, setSnapshot] = useState<CollectionCacheSnapshot<T>>(() => {
+    if (!enabled || !tenantId) {
+      return EMPTY_SNAPSHOT as CollectionCacheSnapshot<T>;
+    }
+    const warm = firestoreCollectionCache.getSnapshot<T>(cacheKey);
+    if (warm) return warm;
+    return {
+      data: [],
+      loading: true,
+      error: null,
+      fromCache: false,
+      hasPendingWrites: false,
+    };
+  });
 
   useEffect(() => {
     if (!enabled || !tenantId) {
-      setLoading(false);
+      setSnapshot(EMPTY_SNAPSHOT as CollectionCacheSnapshot<T>);
       return;
     }
 
-    setLoading(true);
-    setError(null);
-
-    const db = getFirestore();
-    const colRef = collection(db, collectionName);
-    
-    // Always enforce tenant isolation
-    const q = query(
-      colRef,
-      where('tenantId', '==', tenantId),
-      ...memoizedConstraints
-    );
-
-    const unsubscribe = onSnapshot(
-      q,
-      { includeMetadataChanges: true },
-      (snapshot) => {
-        const results: T[] = [];
-        snapshot.forEach((doc) => {
-          const rawData = doc.data();
-          const docData = sanitizeData({ id: doc.id, ...rawData }) as T;
-          results.push(docData);
-        });
-
-        setData(results);
-        setFromCache(snapshot.metadata.fromCache);
-        setHasPendingWrites(snapshot.metadata.hasPendingWrites);
-        setLoading(false);
+    const unsubscribe = firestoreCollectionCache.subscribe<T & { id?: string }>(
+      {
+        collectionName,
+        tenantId,
+        db,
+        queryConstraints: constraintsRef.current,
+        constraintKey,
       },
-      (err: FirestoreError) => {
-        console.error(`Error fetching collection ${collectionName}:`, err);
-        setError(new Error(err.message));
-        setLoading(false);
+      (nextState) => {
+        setSnapshot(nextState as CollectionCacheSnapshot<T>);
       }
     );
 
-    return () => {
-      unsubscribe();
-    };
-  }, [collectionName, tenantId, memoizedConstraints, enabled]);
+    return unsubscribe;
+  }, [collectionName, tenantId, constraintKey, enabled]);
 
-  return {
-    data,
-    loading,
-    error,
-    fromCache,
-    hasPendingWrites
-  };
+  return snapshot;
 }

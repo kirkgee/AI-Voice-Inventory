@@ -16,13 +16,13 @@ export default function ToolsEquipmentModule({
   onEquipmentChange,
 }: ToolsEquipmentModuleProps) {
   const equipConfig = config.modules.equipmentTracking;
-  if (!equipConfig?.enabled) return null;
-
-  const defaultTools = equipConfig.defaultTools || [];
+  const isEnabled = Boolean(equipConfig?.enabled);
+  const defaultTools = equipConfig?.defaultTools || [];
 
   // If no tools have been initialized yet, auto-populate from configuration defaults
+  // Keep hook unconditionally before any early return (Rules of Hooks)
   useEffect(() => {
-    if (equipmentUsed.length === 0 && defaultTools.length > 0) {
+    if (isEnabled && equipmentUsed.length === 0 && defaultTools.length > 0) {
       const initial: ToolEntry[] = defaultTools.map((t: ToolRequirementDefinition) => ({
         id: `tool-${Date.now()}-${t.id || Math.random().toString(36).slice(2, 6)}`,
         name: t.name,
@@ -32,7 +32,9 @@ export default function ToolsEquipmentModule({
       }));
       onEquipmentChange(initial);
     }
-  }, [config.id]); // re-run if config changes
+  }, [config.id, isEnabled]); // re-run if config changes
+
+  if (!isEnabled) return null;
 
   function handleLineChange<K extends keyof ToolEntry>(
     index: number,

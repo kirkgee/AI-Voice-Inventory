@@ -1,11 +1,12 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useState, useTransition } from 'react';
 import SyncStatusIndicator from '@/components/SyncStatusIndicator';
 import PurchaseOrdersHub from '@/components/invoices/PurchaseOrdersHub';
 import RepairExecutionHub from '@/components/repair/RepairExecutionHub';
 import WarehouseStockingHub from '@/components/stocking/WarehouseStockingHub';
 import AuthModal, { useAuthSession } from '@/components/AuthModal';
+import AppErrorBoundary from '@/components/AppErrorBoundary';
 import { APP_VERSION } from '@/version';
 
 const DEFAULT_TENANT_ID = process.env.NEXT_PUBLIC_TENANT_ID || 'demo-tenant';
@@ -14,6 +15,7 @@ type AppSection = 'repairs' | 'purchase_orders' | 'stocking_putaway';
 
 export default function Home() {
   const [activeSection, setActiveSection] = useState<AppSection>('stocking_putaway');
+  const [, startSectionTransition] = useTransition();
   const [poInitialTab, setPoInitialTab] = useState<'purchase_orders' | 'invoice_intake' | 'non_po_log' | 'suppliers'>('purchase_orders');
   const [poFocusEventId, setPoFocusEventId] = useState<string | null>(null);
   const [showAuthModal, setShowAuthModal] = useState(false);
@@ -27,10 +29,18 @@ export default function Home() {
     role,
   } = useAuthSession(DEFAULT_TENANT_ID);
 
+  const handleSwitchSection = (nextSection: AppSection) => {
+    startSectionTransition(() => {
+      setActiveSection(nextSection);
+    });
+  };
+
   const handleOpenNonPOLog = (eventId?: string) => {
-    setPoInitialTab('non_po_log');
-    setPoFocusEventId(eventId || null);
-    setActiveSection('purchase_orders');
+    startSectionTransition(() => {
+      setPoInitialTab('non_po_log');
+      setPoFocusEventId(eventId || null);
+      setActiveSection('purchase_orders');
+    });
   };
 
   return (
@@ -79,7 +89,7 @@ export default function Home() {
       <nav style={styles.navBar}>
         <button
           type="button"
-          onClick={() => setActiveSection('stocking_putaway')}
+          onClick={() => handleSwitchSection('stocking_putaway')}
           style={{
             ...styles.navBtn,
             ...(activeSection === 'stocking_putaway' ? styles.navBtnActive : {}),
@@ -90,9 +100,11 @@ export default function Home() {
         <button
           type="button"
           onClick={() => {
-            setPoInitialTab('purchase_orders');
-            setPoFocusEventId(null);
-            setActiveSection('purchase_orders');
+            startSectionTransition(() => {
+              setPoInitialTab('purchase_orders');
+              setPoFocusEventId(null);
+              setActiveSection('purchase_orders');
+            });
           }}
           style={{
             ...styles.navBtn,
@@ -103,7 +115,7 @@ export default function Home() {
         </button>
         <button
           type="button"
-          onClick={() => setActiveSection('repairs')}
+          onClick={() => handleSwitchSection('repairs')}
           style={{
             ...styles.navBtn,
             ...(activeSection === 'repairs' ? styles.navBtnActive : {}),
@@ -113,23 +125,34 @@ export default function Home() {
         </button>
       </nav>
 
-      {/* Main Content Area */}
-      {activeSection === 'stocking_putaway' ? (
-        <WarehouseStockingHub
-          tenantId={tenantId}
-          currentUserEmail={user?.email ?? undefined}
-          onOpenNonPOLog={handleOpenNonPOLog}
-        />
-      ) : activeSection === 'repairs' ? (
-        <RepairExecutionHub tenantId={tenantId} />
-      ) : (
-        <PurchaseOrdersHub
-          tenantId={tenantId}
-          currentUserEmail={user?.email ?? undefined}
-          initialTab={poInitialTab}
-          initialEventId={poFocusEventId}
-        />
-      )}
+      {/* Main Content Area (wrapped in section-keyed Error Boundary for crash isolation) */}
+      <AppErrorBoundary
+        key={activeSection}
+        sectionName={
+          activeSection === 'stocking_putaway'
+            ? 'Receiving & Stocking'
+            : activeSection === 'repairs'
+            ? 'Service & Repair'
+            : 'Purchase Orders & Suppliers'
+        }
+      >
+        {activeSection === 'stocking_putaway' ? (
+          <WarehouseStockingHub
+            tenantId={tenantId}
+            currentUserEmail={user?.email ?? undefined}
+            onOpenNonPOLog={handleOpenNonPOLog}
+          />
+        ) : activeSection === 'repairs' ? (
+          <RepairExecutionHub tenantId={tenantId} />
+        ) : (
+          <PurchaseOrdersHub
+            tenantId={tenantId}
+            currentUserEmail={user?.email ?? undefined}
+            initialTab={poInitialTab}
+            initialEventId={poFocusEventId}
+          />
+        )}
+      </AppErrorBoundary>
 
       {/* Authentication & Workspace Modal */}
       <AuthModal

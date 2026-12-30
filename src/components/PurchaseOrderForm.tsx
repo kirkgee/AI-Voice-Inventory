@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { Part, getAll as getAllParts } from '@/lib/dal/parts';
 import { Partner, getAll as getAllPartners } from '@/lib/dal/partners';
 import {
@@ -28,6 +28,10 @@ export interface PurchaseOrderFormProps {
   existingPO?: PurchaseOrder | null;
   /** Optional pre-filled supplier name when launching a new PO from a partner/supplier card */
   initialSupplier?: string;
+  /** Optional live parts catalog from parent to avoid redundant Firestore fetches */
+  initialParts?: Part[];
+  /** Optional live partners catalog from parent to avoid redundant Firestore fetches */
+  initialPartners?: Partner[];
   onSaved?: (poId: string) => void;
   onCancel?: () => void;
 }
@@ -47,15 +51,18 @@ export default function PurchaseOrderForm({
   tenantId,
   existingPO,
   initialSupplier = '',
+  initialParts,
+  initialPartners,
   onSaved,
   onCancel,
 }: PurchaseOrderFormProps) {
   const isEdit = Boolean(existingPO);
+  const hasParentCatalog = initialParts !== undefined && initialPartners !== undefined;
 
   // ─ Parts & Partners lists (shared across selectors & supplier autocomplete)
-  const [parts, setParts] = useState<Part[]>([]);
-  const [partners, setPartners] = useState<Partner[]>([]);
-  const [partsLoading, setPartsLoading] = useState(true);
+  const [parts, setParts] = useState<Part[]>(initialParts ?? []);
+  const [partners, setPartners] = useState<Partner[]>(initialPartners ?? []);
+  const [partsLoading, setPartsLoading] = useState(!hasParentCatalog);
 
   // ─ Quick-add modal
   const [showAddPartModal, setShowAddPartModal] = useState(false);
@@ -89,27 +96,72 @@ export default function PurchaseOrderForm({
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
 
-  // ─── Load parts ────────────────────────────────────────
+  // ─── Sync parent catalog or fallback-load parts ────────
+
+  useEffect(() => {
+    if (initialParts !== undefined) {
+      setParts(initialParts);
+    }
+  }, [initialParts]);
+
+  useEffect(() => {
+    if (initialPartners !== undefined) {
+      setPartners(initialPartners);
+    }
+  }, [initialPartners]);
 
   const loadParts = useCallback(async () => {
-    try {
-      setPartsLoading(true);
-      const [allParts, allPartners] = await Promise.all([
-        getAllParts(tenantId),
-        getAllPartners(tenantId).catch(() => [] as Partner[]),
-      ]);
-      setParts(allParts);
-      setPartners(allPartners);
-    } catch (err) {
-      console.error('Failed to load parts', err);
-    } finally {
-      setPartsLoading(false);
-    }
+    const [allParts, allPartners] = await Promise.all([
+      getAllParts(tenantId),
+      getAllPartners(tenantId).catch(() => [] as Partner[]),
+    ]);
+    return { allParts, allPartners };
   }, [tenantId]);
 
   useEffect(() => {
-    loadParts();
-  }, [loadParts]);
+    if (hasParentCatalog) {
+      setPartsLoading(false);
+      return;
+    }
+    let active = true;
+    setPartsLoading(true);
+    loadParts()
+      .then(({ allParts, allPartners }) => {
+        if (!active) return;
+        setParts(allParts);
+        setPartners(allPartners);
+      })
+      .catch(err => {
+        if (active) console.error('Failed to load parts', err);
+      })
+      .finally(() => {
+        if (active) setPartsLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [hasParentCatalog, loadParts]);
+
+  const partsById = useMemo(() => {
+    const map = new Map<string, Part>();
+    for (let i = 0; i < parts.length; i++) {
+      map.set(parts[i].id, parts[i]);
+    }
+    return map;
+  }, [parts]);
+
+  const supplierDatalistOptions = useMemo(() => {
+    const names = new Set<string>();
+    for (let i = 0; i < partners.length; i++) {
+      const n = (partners[i].name || '').trim();
+      if (n) names.add(n);
+    }
+    for (let i = 0; i < parts.length; i++) {
+      const s = (parts[i].supplier || '').trim();
+      if (s) names.add(s);
+    }
+    return Array.from(names);
+  }, [partners, parts]);
 
   // ─── Handlers ──────────────────────────────────────────
 
@@ -178,7 +230,7 @@ export default function PurchaseOrderForm({
     new Set(
       lineItems
         .filter(li => li.partId)
-        .map(li => (li.supplier || parts.find(p => p.id === li.partId)?.supplier || '').trim())
+        .map(li => (li.supplier || partsById.get(li.partId)?.supplier || '').trim())
         .filter(Boolean)
     )
   );
@@ -255,12 +307,7 @@ export default function PurchaseOrderForm({
               disabled={saving}
             />
             <datalist id="po-supplier-partners-list">
-              {Array.from(
-                new Set([
-                  ...partners.map(p => (p.name || '').trim()).filter(Boolean),
-                  ...parts.map(p => (p.supplier || '').trim()).filter(Boolean),
-                ])
-              ).map(name => (
+              {supplierDatalistOptions.map(name => (
                 <option key={name} value={name} />
               ))}
             </datalist>
@@ -341,7 +388,7 @@ export default function PurchaseOrderForm({
 
             {lineItems.map((item, index) => {
               const matchedPart = item.partId
-                ? parts.find(p => p.id === item.partId)
+                ? partsById.get(item.partId)
                 : undefined;
               const resolvedSupplier = (
                 item.supplier ||

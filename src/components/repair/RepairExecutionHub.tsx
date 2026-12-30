@@ -1,18 +1,16 @@
 'use client';
 
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef, useTransition } from 'react';
 import { JobModelConfig } from '@/types/jobModels';
 import { RepairOrder } from '@/types/repairExecution';
-import { Part, subscribeAll as subscribeParts } from '@/lib/dal/parts';
-import { Partner, subscribeAll as subscribePartners } from '@/lib/dal/partners';
+import { Part } from '@/lib/dal/parts';
+import { Partner } from '@/lib/dal/partners';
 import {
   subscribeAll as subscribeJobConfigs,
   getAll as getAllJobConfigs,
 } from '@/lib/dal/jobConfigurations';
-import {
-  subscribeAll as subscribeOrders,
-  deleteOrder,
-} from '@/lib/dal/repairOrders';
+import { deleteOrder } from '@/lib/dal/repairOrders';
+import { useFirestoreCollection } from '@/hooks/useFirestoreCollection';
 
 import RepairOrderList from './RepairOrderList';
 import JobModelList from './JobModelList';
@@ -29,53 +27,62 @@ type ViewMode = 'list' | 'execution_form' | 'config_form';
 export default function RepairExecutionHub({ tenantId }: RepairExecutionHubProps) {
   const [activeTab, setActiveTab] = useState<TabType>('executions');
   const [viewMode, setViewMode] = useState<ViewMode>('list');
+  const [, startViewTransition] = useTransition();
 
   // Selected items for editing
   const [selectedOrder, setSelectedOrder] = useState<RepairOrder | null>(null);
   const [selectedConfig, setSelectedConfig] = useState<JobModelConfig | null>(null);
   const [preselectedConfigId, setPreselectedConfigId] = useState<string | undefined>(undefined);
 
-  // Live state
+  // Live state via shared cached subscriptions (zero Firestore re-subscribe on tab switches)
   const [configurations, setConfigurations] = useState<JobModelConfig[]>([]);
-  const [orders, setOrders] = useState<RepairOrder[]>([]);
-  const [parts, setParts] = useState<Part[]>([]);
-  const [partners, setPartners] = useState<Partner[]>([]);
-  const [loading, setLoading] = useState(true);
+  const { data: orders } = useFirestoreCollection<RepairOrder>({
+    collectionName: 'repairOrders',
+    tenantId,
+  });
+  const { data: parts } = useFirestoreCollection<Part>({
+    collectionName: 'parts',
+    tenantId,
+  });
+  const { data: partners } = useFirestoreCollection<Partner>({
+    collectionName: 'partners',
+    tenantId,
+  });
 
-  // Success alert
+  // Success alert with cleaned timer
   const [flashMessage, setFlashMessage] = useState<string | null>(null);
+  const flashTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  function triggerFlash(msg: string) {
+  const triggerFlash = useCallback((msg: string) => {
     setFlashMessage(msg);
-    setTimeout(() => setFlashMessage(null), 6000);
-  }
+    if (flashTimerRef.current) {
+      clearTimeout(flashTimerRef.current);
+    }
+    flashTimerRef.current = setTimeout(() => {
+      setFlashMessage(null);
+      flashTimerRef.current = null;
+    }, 6000);
+  }, []);
 
-  // Subscribe to real-time collections
   useEffect(() => {
-    setLoading(true);
+    return () => {
+      if (flashTimerRef.current) {
+        clearTimeout(flashTimerRef.current);
+        flashTimerRef.current = null;
+      }
+    };
+  }, []);
 
+  // Subscribe to job model configurations (with automatic once-per-tenant fallback preset seeding)
+  useEffect(() => {
+    let active = true;
     const unsubConfigs = subscribeJobConfigs(tenantId, configs => {
-      setConfigurations(configs);
-    });
-
-    const unsubOrders = subscribeOrders(tenantId, ords => {
-      setOrders(ords);
-      setLoading(false);
-    });
-
-    const unsubParts = subscribeParts(tenantId, pList => {
-      setParts(pList);
-    });
-
-    const unsubPartners = subscribePartners(tenantId, partList => {
-      setPartners(partList);
+      if (active) setConfigurations(configs);
     });
 
     return () => {
+      active = false;
       unsubConfigs();
-      unsubOrders();
-      unsubParts();
-      unsubPartners();
     };
   }, [tenantId]);
 
@@ -154,7 +161,7 @@ export default function RepairExecutionHub({ tenantId }: RepairExecutionHubProps
           <div style={styles.tabBar}>
             <button
               type="button"
-              onClick={() => setActiveTab('executions')}
+              onClick={() => startViewTransition(() => setActiveTab('executions'))}
               style={{
                 ...styles.tabBtn,
                 ...(activeTab === 'executions' ? styles.tabBtnActive : {}),
@@ -164,7 +171,7 @@ export default function RepairExecutionHub({ tenantId }: RepairExecutionHubProps
             </button>
             <button
               type="button"
-              onClick={() => setActiveTab('admin_models')}
+              onClick={() => startViewTransition(() => setActiveTab('admin_models'))}
               style={{
                 ...styles.tabBtn,
                 ...(activeTab === 'admin_models' ? styles.tabBtnActive : {}),
@@ -192,7 +199,9 @@ export default function RepairExecutionHub({ tenantId }: RepairExecutionHubProps
           existingOrder={selectedOrder}
           partsList={parts}
           partnersList={partners}
-          onPartCreated={newPart => setParts(prev => [...prev, newPart])}
+          onPartCreated={() => {
+            // Live Firestore shared cache automatically reflects newly created parts
+          }}
           onSaved={handleOrderSaved}
           onCancel={() => {
             setViewMode('list');

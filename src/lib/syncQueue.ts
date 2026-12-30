@@ -158,10 +158,6 @@ class SyncQueue {
   public async getQueueDepth(): Promise<number> {
     if (!this.dbPromise) return 0;
     const db = await this.dbPromise;
-    const count = await db.count('outbox');
-    
-    // We count all except 'dead' ones (or just count all in outbox)
-    // For simplicity, we can fetch all and filter, or just return total outbox size
     const all = await db.getAll('outbox');
     return all.filter(op => op.status !== 'dead').length;
   }

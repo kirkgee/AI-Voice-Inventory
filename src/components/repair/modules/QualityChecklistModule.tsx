@@ -16,13 +16,13 @@ export default function QualityChecklistModule({
   onChecklistChange,
 }: QualityChecklistModuleProps) {
   const qcConfig = config.modules.qualityChecklist;
-  if (!qcConfig?.enabled) return null;
-
-  const steps = qcConfig.steps || [];
+  const isEnabled = Boolean(qcConfig?.enabled);
+  const steps = qcConfig?.steps || [];
 
   // Auto-initialize checklist from config steps if not yet populated
+  // Keep hook unconditionally before any early return (Rules of Hooks)
   useEffect(() => {
-    if (checklistResults.length === 0 && steps.length > 0) {
+    if (isEnabled && checklistResults.length === 0 && steps.length > 0) {
       const initial: ChecklistItemState[] = steps.map((s: ChecklistStepDefinition) => ({
         stepId: s.id,
         title: s.title,
@@ -31,7 +31,9 @@ export default function QualityChecklistModule({
       }));
       onChecklistChange(initial);
     }
-  }, [config.id]);
+  }, [config.id, isEnabled]);
+
+  if (!isEnabled) return null;
 
   function setStatus(stepId: string, status: ChecklistStepStatus) {
     const next = checklistResults.map(item => {

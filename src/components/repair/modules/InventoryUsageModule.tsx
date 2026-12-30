@@ -42,11 +42,12 @@ export default function InventoryUsageModule({
   onDeductNow,
   isDeducting = false,
 }: InventoryUsageModuleProps) {
-  const invConfig = config.modules.inventoryConsumption;
-  if (!invConfig?.enabled) return null;
-
+  // Keep hooks unconditionally before any early return (Rules of Hooks)
   const [showAddPartModal, setShowAddPartModal] = useState(false);
   const [modalTargetIndex, setModalTargetIndex] = useState<number | null>(null);
+
+  const invConfig = config.modules.inventoryConsumption;
+  if (!invConfig?.enabled) return null;
 
   function handleLineChange<K extends keyof InventoryUsageItem>(
     index: number,

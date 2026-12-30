@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   User,
   onAuthStateChanged,
@@ -34,21 +34,26 @@ export function useAuthSession(defaultTenantId: string) {
   const [tenantId, setTenantId] = useState(defaultTenantId);
   const [role, setRole] = useState('operator');
   const [authorizedTenants, setAuthorizedTenants] = useState<string[]>([defaultTenantId]);
+  const tenantIdRef = useRef(tenantId);
+  tenantIdRef.current = tenantId;
 
   useEffect(() => {
+    let active = true;
     const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
+      if (!active) return;
       setUser(firebaseUser);
       if (firebaseUser) {
         setIsDemoMode(false);
         try {
           const tokenResult = await firebaseUser.getIdTokenResult();
+          if (!active) return;
           const claims = tokenResult.claims;
           const claimTenants = Array.isArray(claims.tenants)
             ? (claims.tenants as string[])
             : [];
           if (claimTenants.length > 0) {
             setAuthorizedTenants(claimTenants);
-            if (!claimTenants.includes(tenantId)) {
+            if (!claimTenants.includes(tenantIdRef.current)) {
               setTenantId(claimTenants[0]);
             }
           }
@@ -60,14 +65,17 @@ export function useAuthSession(defaultTenantId: string) {
             setRole('admin');
           }
         } catch {
-          setRole('operator');
+          if (active) setRole('operator');
         }
       }
-      setAuthLoading(false);
+      if (active) setAuthLoading(false);
     });
 
-    return () => unsubscribe();
-  }, [defaultTenantId, tenantId]);
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, [defaultTenantId]);
 
   return {
     user,

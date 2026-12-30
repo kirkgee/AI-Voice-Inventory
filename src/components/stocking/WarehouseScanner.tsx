@@ -18,20 +18,30 @@ export default function WarehouseScanner({
 }: WarehouseScannerProps) {
   const [manualInput, setManualInput] = useState(initialQuery);
   const [isCameraActive, setIsCameraActive] = useState(false);
+  const [isStartingCamera, setIsStartingCamera] = useState(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [lastScannedCode, setLastScannedCode] = useState<string | null>(null);
 
   const scannerRef = useRef<Html5Qrcode | null>(null);
   const isScanningRef = useRef(false);
+  const isStartingRef = useRef(false);
+  const isMountedRef = useRef(true);
+  const audioCtxRef = useRef<AudioContext | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const readerElementId = 'warehouse-qr-camera-stream';
 
-  // Sound feedback for scans
+  // Reuse a single AudioContext to avoid hitting browser context limits / leaks
   const playBeep = useCallback(() => {
     try {
       const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
       if (AudioCtx) {
-        const ctx = new AudioCtx();
+        if (!audioCtxRef.current || audioCtxRef.current.state === 'closed') {
+          audioCtxRef.current = new AudioCtx();
+        }
+        const ctx = audioCtxRef.current;
+        if (ctx.state === 'suspended') {
+          ctx.resume().catch(() => {});
+        }
         const osc = ctx.createOscillator();
         const gain = ctx.createGain();
         osc.connect(gain);
@@ -56,6 +66,7 @@ export default function WarehouseScanner({
   }, []);
 
   const handleScanSuccess = useCallback((decodedText: string) => {
+    if (!isMountedRef.current) return;
     const cleaned = decodedText.trim();
     if (!cleaned) return;
 
@@ -63,12 +74,13 @@ export default function WarehouseScanner({
     setLastScannedCode(cleaned);
     setManualInput(cleaned);
     onScan(cleaned);
-
-    // Briefly pause camera or keep active
   }, [onScan, playBeep]);
 
-  // Start Camera
+  // Start Camera safely with mount & re-entry guards
   const startCamera = async () => {
+    if (isStartingRef.current || isScanningRef.current) return;
+    isStartingRef.current = true;
+    setIsStartingCamera(true);
     setCameraError(null);
     try {
       if (!scannerRef.current) {
@@ -90,31 +102,52 @@ export default function WarehouseScanner({
         }
       );
 
+      // If user navigated away while camera was initializing, tear down immediately
+      if (!isMountedRef.current) {
+        try {
+          await scannerRef.current.stop();
+          await scannerRef.current.clear();
+        } catch {
+          // ignore cleanup errors on unmounted element
+        }
+        isScanningRef.current = false;
+        return;
+      }
+
       isScanningRef.current = true;
       setIsCameraActive(true);
     } catch (err: any) {
       console.error('Camera start failed:', err);
-      setCameraError(
-        err?.message?.includes('Permission')
-          ? 'Camera permission denied. Please allow camera access in browser settings.'
-          : 'Unable to start camera. Please enter barcode/number manually below.'
-      );
-      setIsCameraActive(false);
+      if (isMountedRef.current) {
+        setCameraError(
+          err?.message?.includes('Permission')
+            ? 'Camera permission denied. Please allow camera access in browser settings.'
+            : 'Unable to start camera. Please enter barcode/number manually below.'
+        );
+        setIsCameraActive(false);
+      }
       isScanningRef.current = false;
+    } finally {
+      isStartingRef.current = false;
+      if (isMountedRef.current) {
+        setIsStartingCamera(false);
+      }
     }
   };
 
   // Stop Camera
   const stopCamera = async () => {
     if (scannerRef.current && isScanningRef.current) {
+      isScanningRef.current = false;
       try {
         await scannerRef.current.stop();
         await scannerRef.current.clear();
       } catch (err) {
         console.warn('Error stopping camera:', err);
       } finally {
-        isScanningRef.current = false;
-        setIsCameraActive(false);
+        if (isMountedRef.current) {
+          setIsCameraActive(false);
+        }
       }
     }
   };
@@ -123,18 +156,27 @@ export default function WarehouseScanner({
   const handleToggleCamera = () => {
     if (isCameraActive) {
       stopCamera();
-    } else {
+    } else if (!isStartingCamera) {
       startCamera();
     }
   };
 
-  // Cleanup camera on unmount
+  // Cleanup camera and AudioContext on unmount
   useEffect(() => {
+    isMountedRef.current = true;
     return () => {
+      isMountedRef.current = false;
       if (scannerRef.current && isScanningRef.current) {
-        scannerRef.current.stop().catch(() => {}).finally(() => {
-          isScanningRef.current = false;
-        });
+        isScanningRef.current = false;
+        const scanner = scannerRef.current;
+        scanner
+          .stop()
+          .then(() => scanner.clear())
+          .catch(() => {});
+      }
+      if (audioCtxRef.current && audioCtxRef.current.state !== 'closed') {
+        audioCtxRef.current.close().catch(() => {});
+        audioCtxRef.current = null;
       }
     };
   }, []);
@@ -200,35 +242,39 @@ export default function WarehouseScanner({
         <button
           type="button"
           onClick={handleToggleCamera}
+          disabled={isStartingCamera}
           style={{
             ...styles.cameraBtn,
             ...(isCameraActive ? styles.cameraBtnActive : {}),
           }}
           aria-label={isCameraActive ? 'Turn off camera' : 'Open barcode camera scanner'}
         >
-          {isCameraActive ? '⏹ Close Camera' : '📷 Scan Barcode'}
+          {isCameraActive ? '⏹ Close Camera' : isStartingCamera ? 'Starting...' : '📷 Scan Barcode'}
         </button>
       </form>
 
-      {/* Camera Stream Overlay */}
-      {isCameraActive && (
-        <div style={styles.cameraBox}>
-          <div style={styles.cameraHeader}>
-            <span style={styles.cameraIndicator}>● Live Camera Scanner</span>
-            <button
-              type="button"
-              onClick={stopCamera}
-              style={styles.closeCameraTopBtn}
-            >
-              ✕ Close
-            </button>
-          </div>
-          <div id={readerElementId} style={styles.readerElement} />
-          <div style={styles.cameraHint}>
-            Point camera at any 1D Barcode or 2D QR Code on parts, shelves, or bins
-          </div>
+      {/* Camera Stream Overlay (always mounted so Html5Qrcode always has a valid DOM target) */}
+      <div
+        style={{
+          ...styles.cameraBox,
+          display: isCameraActive || isStartingCamera ? 'block' : 'none',
+        }}
+      >
+        <div style={styles.cameraHeader}>
+          <span style={styles.cameraIndicator}>● Live Camera Scanner</span>
+          <button
+            type="button"
+            onClick={stopCamera}
+            style={styles.closeCameraTopBtn}
+          >
+            ✕ Close
+          </button>
         </div>
-      )}
+        <div id={readerElementId} style={styles.readerElement} />
+        <div style={styles.cameraHint}>
+          Point camera at any 1D Barcode or 2D QR Code on parts, shelves, or bins
+        </div>
+      </div>
 
       {/* Camera Error Alert */}
       {cameraError && (

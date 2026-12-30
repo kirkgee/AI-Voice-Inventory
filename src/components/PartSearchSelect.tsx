@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { Part } from '@/lib/dal/parts';
 import {
   filterPartsBySearch,
@@ -15,6 +15,8 @@ export interface PartSearchSelectProps {
   disabled?: boolean;
   placeholder?: string;
 }
+
+const MAX_DROPDOWN_OPTIONS = 100;
 
 export default function PartSearchSelect({
   parts,
@@ -31,13 +33,25 @@ export default function PartSearchSelect({
   const inputRef = useRef<HTMLInputElement>(null);
 
   // Find the currently selected part to display its label
-  const selectedPart = parts.find(p => p.id === selectedPartId);
+  const selectedPart = useMemo(
+    () => (selectedPartId ? parts.find(p => p.id === selectedPartId) : undefined),
+    [parts, selectedPartId]
+  );
 
-  // Filter parts by search text (supports SKU, supplier, description, lot, bin, and multi-term queries)
-  const filteredParts = filterPartsBySearch(parts, searchText);
+  // Only filter parts while the dropdown is actually open
+  const filteredParts = useMemo(
+    () => (isOpen ? filterPartsBySearch(parts, searchText) : []),
+    [isOpen, parts, searchText]
+  );
 
-  // Close dropdown when clicking outside
+  const visibleParts = useMemo(
+    () => filteredParts.slice(0, MAX_DROPDOWN_OPTIONS),
+    [filteredParts]
+  );
+
+  // Only attach global outside-click listener while dropdown is open
   useEffect(() => {
+    if (!isOpen) return;
     function handleClickOutside(e: MouseEvent) {
       if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
         setIsOpen(false);
@@ -45,7 +59,7 @@ export default function PartSearchSelect({
     }
     document.addEventListener('mousedown', handleClickOutside);
     return () => document.removeEventListener('mousedown', handleClickOutside);
-  }, []);
+  }, [isOpen]);
 
   // Reset highlight when filtered list changes
   useEffect(() => {
@@ -84,8 +98,8 @@ export default function PartSearchSelect({
       return;
     }
 
-    // Total items = filtered parts + 1 (the "Create New Part" option)
-    const totalItems = filteredParts.length + 1;
+    // Total items = visible parts + 1 (the "Create New Part" option)
+    const totalItems = visibleParts.length + 1;
 
     switch (e.key) {
       case 'ArrowDown':
@@ -98,9 +112,9 @@ export default function PartSearchSelect({
         break;
       case 'Enter':
         e.preventDefault();
-        if (highlightIndex >= 0 && highlightIndex < filteredParts.length) {
-          handleSelectPart(filteredParts[highlightIndex]);
-        } else if (highlightIndex === filteredParts.length) {
+        if (highlightIndex >= 0 && highlightIndex < visibleParts.length) {
+          handleSelectPart(visibleParts[highlightIndex]);
+        } else if (highlightIndex === visibleParts.length) {
           onAddNew();
           setIsOpen(false);
         }
@@ -162,7 +176,7 @@ export default function PartSearchSelect({
             <div style={styles.noResults}>No matching parts found</div>
           )}
           <div style={styles.listContainer}>
-            {filteredParts.map((part, index) => (
+            {visibleParts.map((part, index) => (
               <div
                 key={part.id}
                 style={{
@@ -188,14 +202,19 @@ export default function PartSearchSelect({
                 )}
               </div>
             ))}
+            {filteredParts.length > visibleParts.length && (
+              <div style={styles.noResults}>
+                Showing first {visibleParts.length} of {filteredParts.length} matches — type to refine
+              </div>
+            )}
           </div>
           <div
             style={{
               ...styles.addNewOption,
-              ...(highlightIndex === filteredParts.length ? styles.optionHighlighted : {}),
+              ...(highlightIndex === visibleParts.length ? styles.optionHighlighted : {}),
             }}
             onClick={() => { onAddNew(); setIsOpen(false); }}
-            onMouseEnter={() => setHighlightIndex(filteredParts.length)}
+            onMouseEnter={() => setHighlightIndex(visibleParts.length)}
           >
             <span style={styles.addNewIcon}>＋</span>
             <span style={styles.addNewText}>Create New Part</span>

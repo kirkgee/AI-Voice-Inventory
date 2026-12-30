@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useState, useMemo } from 'react';
 import { RepairOrder } from '@/types/repairExecution';
 import { JobModelConfig } from '@/types/jobModels';
 import { Partner } from '@/lib/dal/partners';
@@ -26,31 +26,55 @@ export default function RepairOrderList({
   const [selectedConfigId, setSelectedConfigId] = useState<string>('all');
   const [selectedStatus, setSelectedStatus] = useState<string>('all');
 
-  // Filtering
-  const filteredOrders = orders.filter(order => {
-    if (selectedConfigId !== 'all' && order.jobConfigId !== selectedConfigId) {
-      return false;
+  // Pre-index configurations by id for O(1) lookups per row
+  const configById = useMemo(() => {
+    const map = new Map<string, JobModelConfig>();
+    for (let i = 0; i < configurations.length; i++) {
+      map.set(configurations[i].id, configurations[i]);
     }
-    if (selectedStatus !== 'all' && order.status !== selectedStatus) {
-      return false;
-    }
-    if (search.trim()) {
-      const q = search.toLowerCase();
-      const matchNum = order.orderNumber?.toLowerCase().includes(q);
-      const matchTitle = order.title?.toLowerCase().includes(q);
-      const matchClient = order.crmPartnerName?.toLowerCase().includes(q);
-      const matchAsset = order.asset?.identifier?.toLowerCase().includes(q);
-      const matchTech = order.assignedTechnicianName?.toLowerCase().includes(q);
-      return matchNum || matchTitle || matchClient || matchAsset || matchTech;
-    }
-    return true;
-  });
+    return map;
+  }, [configurations]);
 
-  // KPI Metrics
-  const totalOrders = orders.length;
-  const completedOrders = orders.filter(o => o.status === 'completed' || o.status === 'released' || o.status === 'restocked').length;
-  const inProgressOrders = orders.filter(o => o.status !== 'completed' && o.status !== 'released' && o.status !== 'restocked').length;
-  const totalRevenue = orders.reduce((sum, o) => sum + (o.costs?.grandTotal || 0), 0);
+  // Memoized filtering
+  const filteredOrders = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return orders.filter(order => {
+      if (selectedConfigId !== 'all' && order.jobConfigId !== selectedConfigId) {
+        return false;
+      }
+      if (selectedStatus !== 'all' && order.status !== selectedStatus) {
+        return false;
+      }
+      if (q) {
+        const matchNum = order.orderNumber?.toLowerCase().includes(q);
+        const matchTitle = order.title?.toLowerCase().includes(q);
+        const matchClient = order.crmPartnerName?.toLowerCase().includes(q);
+        const matchAsset = order.asset?.identifier?.toLowerCase().includes(q);
+        const matchTech = order.assignedTechnicianName?.toLowerCase().includes(q);
+        return matchNum || matchTitle || matchClient || matchAsset || matchTech;
+      }
+      return true;
+    });
+  }, [orders, selectedConfigId, selectedStatus, search]);
+
+  // Memoized KPI Metrics in a single O(N) pass
+  const { totalOrders, completedOrders, inProgressOrders, totalRevenue } = useMemo(() => {
+    let completed = 0;
+    let revenue = 0;
+    for (let i = 0; i < orders.length; i++) {
+      const o = orders[i];
+      if (o.status === 'completed' || o.status === 'released' || o.status === 'restocked') {
+        completed++;
+      }
+      revenue += o.costs?.grandTotal || 0;
+    }
+    return {
+      totalOrders: orders.length,
+      completedOrders: completed,
+      inProgressOrders: orders.length - completed,
+      totalRevenue: revenue,
+    };
+  }, [orders]);
 
   return (
     <div>
@@ -162,7 +186,7 @@ export default function RepairOrderList({
             </thead>
             <tbody>
               {filteredOrders.map(order => {
-                const config = configurations.find(c => c.id === order.jobConfigId);
+                const config = order.jobConfigId ? configById.get(order.jobConfigId) : undefined;
                 const statusMeta = config?.statusWorkflow?.find(s => s.id === order.status);
 
                 return (

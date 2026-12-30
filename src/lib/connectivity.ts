@@ -25,6 +25,7 @@ class ConnectivityMonitor {
   private _pendingWriteCount: number = 0;
   private _listeners: Set<EventCallback> = new Set();
   private _heartbeatTimer: number | null = null;
+  private _pingInFlight = false;
 
   constructor() {
     if (typeof window === 'undefined') return;
@@ -35,6 +36,11 @@ class ConnectivityMonitor {
     // Listen to browser network events
     window.addEventListener('online', this.handleOnline);
     window.addEventListener('offline', this.handleOffline);
+
+    // Pause background heartbeat pings while tab is hidden to save CPU/battery
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', this.handleVisibilityChange);
+    }
 
     // Listen to network information API if available
     const nav = navigator as any;
@@ -118,6 +124,15 @@ class ConnectivityMonitor {
     this.updateState();
   };
 
+  private handleVisibilityChange = () => {
+    if (typeof document === 'undefined') return;
+    if (document.hidden) {
+      this.stopHeartbeat();
+    } else if (this._state !== 'offline') {
+      this.startHeartbeat();
+    }
+  };
+
   private updateState() {
     if (!navigator.onLine) {
       if (this._state !== 'offline') {
@@ -150,8 +165,9 @@ class ConnectivityMonitor {
   private startHeartbeat() {
     this.stopHeartbeat();
     if (this._state === 'offline') return;
+    if (typeof document !== 'undefined' && document.hidden) return;
 
-    const interval = this._state === 'degraded' ? 10000 : 30000;
+    const interval = this._state === 'degraded' ? 15000 : 45000;
     this._heartbeatTimer = window.setTimeout(() => this.ping(), interval);
   }
 
@@ -163,27 +179,31 @@ class ConnectivityMonitor {
   }
 
   private async ping() {
-    if (!navigator.onLine) return;
+    if (!navigator.onLine || this._pingInFlight) return;
+    if (typeof document !== 'undefined' && document.hidden) return;
+
+    this._pingInFlight = true;
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timeoutId = controller ? window.setTimeout(() => controller.abort(), 6000) : null;
 
     const startTime = performance.now();
     try {
-      // Use HEAD request to own origin for a lightweight heartbeat
-      const response = await fetch(window.location.origin, {
+      // Lightweight static HEAD ping with abort timeout so stalled networks never pile up requests
+      const response = await fetch(`${window.location.origin}/robots.txt`, {
         method: 'HEAD',
-        cache: 'no-store'
+        cache: 'no-store',
+        signal: controller?.signal,
       });
 
       const duration = performance.now() - startTime;
 
       if (response.ok) {
         if (duration > 3000) {
-          // Took longer than 3s, consider degraded
           if (this._state !== 'degraded') {
             this._state = 'degraded';
             this.emitChange();
           }
         } else {
-          // Fast enough, consider online
           if (this._state !== 'online') {
             this._state = 'online';
             this._lastOnlineAt = new Date();
@@ -193,20 +213,19 @@ class ConnectivityMonitor {
           }
         }
       } else {
-        // Server returned an error, but we are technically connected
-        // We'll keep the state as is, or mark as degraded
         if (this._state === 'online') {
           this._state = 'degraded';
           this.emitChange();
         }
       }
-    } catch (error) {
-      // Network error during fetch implies offline
+    } catch {
       if (this._state !== 'offline') {
         this._state = 'offline';
         this.emitChange();
       }
     } finally {
+      if (timeoutId !== null) window.clearTimeout(timeoutId);
+      this._pingInFlight = false;
       this.startHeartbeat();
     }
   }

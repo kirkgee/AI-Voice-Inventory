@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useTransition } from 'react';
 import { PurchaseOrder } from '@/lib/dal/purchaseOrders';
 import { Part } from '@/lib/dal/parts';
 import { Partner, create as createPartner } from '@/lib/dal/partners';
@@ -39,6 +39,13 @@ export default function PurchaseOrdersHub({
   initialEventId = null,
 }: PurchaseOrdersHubProps) {
   const [activeTab, setActiveTab] = useState<HubTab>(initialTab);
+  const [, startTabTransition] = useTransition();
+
+  const switchTab = (nextTab: HubTab) => {
+    startTabTransition(() => {
+      setActiveTab(nextTab);
+    });
+  };
 
   useEffect(() => {
     setActiveTab(initialTab);
@@ -147,6 +154,48 @@ export default function PurchaseOrdersHub({
     );
   }, [partners, partnerSearch]);
 
+  // Pre-index part and PO counts by supplier in O(parts + POs) instead of O(partners * (parts + POs))
+  const { partsBySupplierId, partsBySupplierName, poCountBySupplierName } = useMemo(() => {
+    const byId = new Map<string, Set<string>>();
+    const byName = new Map<string, Set<string>>();
+    for (let i = 0; i < parts.length; i++) {
+      const p = parts[i];
+      if (p.supplierId) {
+        let set = byId.get(p.supplierId);
+        if (!set) {
+          set = new Set();
+          byId.set(p.supplierId, set);
+        }
+        set.add(p.id);
+      }
+      if (p.supplier) {
+        const key = p.supplier.trim().toLowerCase();
+        if (key) {
+          let set = byName.get(key);
+          if (!set) {
+            set = new Set();
+            byName.set(key, set);
+          }
+          set.add(p.id);
+        }
+      }
+    }
+
+    const poByName = new Map<string, number>();
+    for (let i = 0; i < purchaseOrders.length; i++) {
+      const sup = purchaseOrders[i].supplier?.trim().toLowerCase();
+      if (sup) {
+        poByName.set(sup, (poByName.get(sup) || 0) + 1);
+      }
+    }
+
+    return {
+      partsBySupplierId: byId,
+      partsBySupplierName: byName,
+      poCountBySupplierName: poByName,
+    };
+  }, [parts, purchaseOrders]);
+
   const openNewPO = (supplierName = '') => {
     setEditingPO(null);
     setPrefillSupplier(supplierName);
@@ -237,7 +286,7 @@ export default function PurchaseOrdersHub({
               ...styles.tabBtn,
               ...(activeTab === 'purchase_orders' ? styles.tabBtnActive : {}),
             }}
-            onClick={() => setActiveTab('purchase_orders')}
+            onClick={() => switchTab('purchase_orders')}
           >
             📄 Purchase Orders ({purchaseOrders.length})
           </button>
@@ -247,7 +296,7 @@ export default function PurchaseOrdersHub({
               ...styles.tabBtn,
               ...(activeTab === 'invoice_intake' ? styles.tabBtnActive : {}),
             }}
-            onClick={() => setActiveTab('invoice_intake')}
+            onClick={() => switchTab('invoice_intake')}
           >
             📸 Open Non-PO Invoice
           </button>
@@ -257,7 +306,7 @@ export default function PurchaseOrdersHub({
               ...styles.tabBtn,
               ...(activeTab === 'non_po_log' ? styles.tabBtnActive : {}),
             }}
-            onClick={() => setActiveTab('non_po_log')}
+            onClick={() => switchTab('non_po_log')}
           >
             ⚠️ Non-PO Event Log ({nonPOEvents.length})
           </button>
@@ -267,7 +316,7 @@ export default function PurchaseOrdersHub({
               ...styles.tabBtn,
               ...(activeTab === 'suppliers' ? styles.tabBtnActive : {}),
             }}
-            onClick={() => setActiveTab('suppliers')}
+            onClick={() => switchTab('suppliers')}
           >
             🏢 Suppliers &amp; Partners ({partners.length})
           </button>
@@ -283,6 +332,8 @@ export default function PurchaseOrdersHub({
               tenantId={tenantId}
               existingPO={editingPO}
               initialSupplier={prefillSupplier}
+              initialParts={parts}
+              initialPartners={partners}
               onSaved={handlePOSaved}
               onCancel={() => {
                 setShowPOForm(false);
@@ -564,19 +615,18 @@ export default function PurchaseOrdersHub({
           ) : (
             <div style={styles.partnersGrid}>
               {filteredPartners.map(partner => {
-                const suppliedPartsCount = parts.filter(
-                  p =>
-                    p.supplierId === partner.id ||
-                    (p.supplier &&
-                      partner.name &&
-                      p.supplier.trim().toLowerCase() === partner.name.trim().toLowerCase())
-                ).length;
-                const poCount = purchaseOrders.filter(
-                  po =>
-                    po.supplier &&
-                    partner.name &&
-                    po.supplier.trim().toLowerCase() === partner.name.trim().toLowerCase()
-                ).length;
+                const nameKey = (partner.name || '').trim().toLowerCase();
+                const byIdSet = partsBySupplierId.get(partner.id);
+                const byNameSet = nameKey ? partsBySupplierName.get(nameKey) : undefined;
+                let suppliedPartsCount = 0;
+                if (byIdSet && byNameSet) {
+                  const merged = new Set(byIdSet);
+                  byNameSet.forEach(id => merged.add(id));
+                  suppliedPartsCount = merged.size;
+                } else {
+                  suppliedPartsCount = (byIdSet?.size || 0) + (byNameSet?.size || 0);
+                }
+                const poCount = nameKey ? (poCountBySupplierName.get(nameKey) || 0) : 0;
 
                 return (
                   <div key={partner.id} style={styles.partnerCard}>

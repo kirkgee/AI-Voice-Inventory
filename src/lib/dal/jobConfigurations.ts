@@ -20,11 +20,21 @@ import { getDefaultJobModelPresets } from '@/lib/presets/defaultJobModels';
 
 const COLLECTION_NAME = 'jobConfigurations';
 
+// Prevent concurrent or repeated preset seeding loops for the same tenant
+const seededOrInFlightTenants = new Set<string>();
+
 function mapDocToConfig(docId: string, data: DocumentData): JobModelConfig {
   return {
     id: docId,
     ...data,
   } as JobModelConfig;
+}
+
+function getLocalFallbackPresets(tenantId: string): JobModelConfig[] {
+  return getDefaultJobModelPresets(tenantId).map(preset => ({
+    id: `preset-${preset.code.toLowerCase()}`,
+    ...preset,
+  }));
 }
 
 /**
@@ -35,12 +45,13 @@ export async function getAll(tenantId: string): Promise<JobModelConfig[]> {
   const snapshot = await getDocs(q);
   const configs = snapshot.docs.map(d => mapDocToConfig(d.id, d.data()));
 
-  // If none exist for this tenant, automatically seed presets to provide instant out-of-the-box value
-  if (configs.length === 0) {
+  // If none exist for this tenant, automatically seed presets once
+  if (configs.length === 0 && !seededOrInFlightTenants.has(tenantId)) {
+    seededOrInFlightTenants.add(tenantId);
     return await seedDefaultPresets(tenantId);
   }
 
-  return configs;
+  return configs.length > 0 ? configs : getLocalFallbackPresets(tenantId);
 }
 
 /**
@@ -50,24 +61,58 @@ export function subscribeAll(
   tenantId: string,
   callback: (configs: JobModelConfig[], metadata: { fromCache: boolean; hasPendingWrites: boolean }) => void
 ): Unsubscribe {
+  let active = true;
   const q = query(collection(db, COLLECTION_NAME), where('tenantId', '==', tenantId));
-  return onSnapshot(
+  const unsub = onSnapshot(
     q,
-    { includeMetadataChanges: true },
     async (snapshot: QuerySnapshot<DocumentData>) => {
-      if (snapshot.empty && !snapshot.metadata.hasPendingWrites) {
-        // Automatically seed default presets if empty
-        const seeded = await seedDefaultPresets(tenantId);
-        callback(seeded, { fromCache: false, hasPendingWrites: false });
+      if (!active) return;
+
+      if (snapshot.empty) {
+        // Avoid seeding duplicates while waiting on server or if already seeded/in-flight
+        if (!snapshot.metadata.fromCache && !snapshot.metadata.hasPendingWrites && !seededOrInFlightTenants.has(tenantId)) {
+          seededOrInFlightTenants.add(tenantId);
+          try {
+            const seeded = await seedDefaultPresets(tenantId);
+            if (active) {
+              callback(seeded, { fromCache: false, hasPendingWrites: false });
+            }
+          } catch {
+            if (active) {
+              callback(getLocalFallbackPresets(tenantId), { fromCache: true, hasPendingWrites: false });
+            }
+          }
+          return;
+        }
+        // Provide local fallback presets while offline or after failed remote write
+        callback(getLocalFallbackPresets(tenantId), {
+          fromCache: snapshot.metadata.fromCache,
+          hasPendingWrites: snapshot.metadata.hasPendingWrites,
+        });
         return;
       }
+
       const configs = snapshot.docs.map(d => mapDocToConfig(d.id, d.data()));
       callback(configs, {
         fromCache: snapshot.metadata.fromCache,
         hasPendingWrites: snapshot.metadata.hasPendingWrites,
       });
+    },
+    (err) => {
+      console.warn('Error subscribing to jobConfigurations, falling back to local presets:', err);
+      if (active) {
+        callback(getLocalFallbackPresets(tenantId), {
+          fromCache: true,
+          hasPendingWrites: false,
+        });
+      }
     }
   );
+
+  return () => {
+    active = false;
+    unsub();
+  };
 }
 
 /**

@@ -65,6 +65,7 @@ export default function LabelPreview({
   // Generate 2D QR Code with qrcode
   useEffect(() => {
     if (mode === 'barcode' || !data.qrValue) return;
+    let cancelled = false;
 
     const qrSize = size === 'compact' ? 90 : size === 'large' ? 150 : 120;
     QRCode.toDataURL(data.qrValue, {
@@ -76,8 +77,16 @@ export default function LabelPreview({
         light: '#ffffff',
       },
     })
-      .then((url) => setQrDataUrl(url))
-      .catch((err) => console.error('QR code generation error:', err));
+      .then((url) => {
+        if (!cancelled) setQrDataUrl(url);
+      })
+      .catch((err) => {
+        if (!cancelled) console.error('QR code generation error:', err);
+      });
+
+    return () => {
+      cancelled = true;
+    };
   }, [data.qrValue, size, mode]);
 
   const sizeStyles = {

@@ -3,6 +3,7 @@ import {
   initializeFirestore,
   persistentLocalCache,
   persistentMultipleTabManager,
+  memoryLocalCache,
   getFirestore,
   Firestore
 } from 'firebase/firestore';
@@ -25,22 +26,42 @@ let app: FirebaseApp;
 let db: Firestore;
 let auth: Auth;
 
+function createFirestoreInstance(firebaseApp: FirebaseApp): Firestore {
+  // Never attempt IndexedDB persistent cache during SSR / non-browser builds
+  if (typeof window === 'undefined' || typeof indexedDB === 'undefined') {
+    return initializeFirestore(firebaseApp, {
+      localCache: memoryLocalCache(),
+    });
+  }
+
+  try {
+    /**
+     * Initialize Firestore with offline persistence enabled.
+     * Uses persistentLocalCache with persistentMultipleTabManager to allow
+     * concurrent access across multiple tabs.
+     */
+    return initializeFirestore(firebaseApp, {
+      localCache: persistentLocalCache({
+        tabManager: persistentMultipleTabManager(),
+        cacheSizeBytes: 50 * 1024 * 1024,
+      }),
+    });
+  } catch (err) {
+    // Fallback gracefully in private-browsing or restricted IndexedDB environments
+    console.warn('Persistent Firestore cache unavailable, falling back to memory cache:', err);
+    try {
+      return initializeFirestore(firebaseApp, {
+        localCache: memoryLocalCache(),
+      });
+    } catch {
+      return getFirestore(firebaseApp);
+    }
+  }
+}
+
 if (!getApps().length) {
   app = initializeApp(firebaseConfig);
-  
-  /**
-   * Initialize Firestore with offline persistence enabled.
-   * Uses persistentLocalCache with persistentMultipleTabManager to allow
-   * concurrent access across multiple tabs.
-   * Cache size is set to 100MB (100 * 1024 * 1024).
-   */
-  db = initializeFirestore(app, {
-    localCache: persistentLocalCache({
-      tabManager: persistentMultipleTabManager(),
-      cacheSizeBytes: 100 * 1024 * 1024,
-    }),
-  });
-  
+  db = createFirestoreInstance(app);
   auth = getAuth(app);
 } else {
   app = getApp();
